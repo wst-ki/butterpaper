@@ -25,6 +25,9 @@ KNOWN_BP_KEYS = {
     "output",
     "chapters",
     "literature_matrix",
+    "bibliography",
+    "csl",
+    "asset_dirs",
     "auto_refs",
     "figure_manifest",
     "table_manifest",
@@ -43,6 +46,7 @@ PATH_KEYS = {
     "reference_doc",
     "output",
     "literature_matrix",
+    "csl",
     "figure_manifest",
     "table_manifest",
     "zotero_filter",
@@ -264,24 +268,26 @@ def load_butterpaper_config(markdown: str, source_dir: Path | None = None) -> di
         if bool_key in config and not isinstance(config[bool_key], bool):
             raise ValueError(f"bp_{bool_key} must be a boolean (true/false).")
 
-    if "chapters" in config:
-        raw_chapters = config["chapters"]
-        if isinstance(raw_chapters, str):
-            raw_chapters = [raw_chapters]
-        if not isinstance(raw_chapters, list) or not raw_chapters or not all(
-            isinstance(item, str) and item.strip() for item in raw_chapters
+    for list_key in ("chapters", "bibliography", "asset_dirs"):
+        if list_key not in config:
+            continue
+        raw_items = config[list_key]
+        if isinstance(raw_items, str):
+            raw_items = [raw_items]
+        if not isinstance(raw_items, list) or not raw_items or not all(
+            isinstance(item, str) and item.strip() for item in raw_items
         ):
-            raise ValueError("bp_chapters must be a non-empty list of chapter file paths.")
+            raise ValueError(f"bp_{list_key} must be a non-empty path or list of paths.")
         if source_dir is not None:
-            resolved_chapters: list[Path] = []
-            for item in raw_chapters:
+            resolved_items: list[Path] = []
+            for item in raw_items:
                 candidate = Path(item.strip()).expanduser()
                 if not candidate.is_absolute():
                     candidate = (source_dir / candidate).resolve()
-                resolved_chapters.append(candidate)
-            config["chapters"] = resolved_chapters
+                resolved_items.append(candidate)
+            config[list_key] = resolved_items
         else:
-            config["chapters"] = [item.strip() for item in raw_chapters]
+            config[list_key] = [item.strip() for item in raw_items]
 
     if source_dir is not None:
         from butterpaper.profiles import DEFAULT_CSL_PATH
@@ -293,7 +299,7 @@ def load_butterpaper_config(markdown: str, source_dir: Path | None = None) -> di
             if not isinstance(raw_val, str) or not raw_val.strip():
                 raise ValueError(f"bp_{path_key} must be a non-empty path string.")
             val = raw_val.strip()
-            if path_key == "zotero_cache_csl" and val.lower() == "builtin":
+            if path_key in {"zotero_cache_csl", "csl"} and val.lower() == "builtin":
                 config[path_key] = DEFAULT_CSL_PATH.resolve()
                 continue
             candidate = Path(val).expanduser()

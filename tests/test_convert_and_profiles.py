@@ -85,6 +85,20 @@ class ProfileAndReferenceStyleTests(unittest.TestCase):
         self.assertIn("http://creativecommons.org/licenses/by-sa/3.0/", text)
         self.assertNotIn("/Users/", text)
 
+    def test_prepare_pandoc_csl_normalizes_dual_layout_without_mutating_source(self):
+        csl_ns = "http://purl.org/net/xbiblio/csl"
+        orig_root = ET.fromstring(profiles.DEFAULT_CSL_PATH.read_bytes())
+        self.assertEqual(len(orig_root.find(f"{{{csl_ns}}}bibliography").findall(f"{{{csl_ns}}}layout")), 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            resolved, temp_path = convert._prepare_pandoc_csl(profiles.DEFAULT_CSL_PATH, Path(tmp))
+            self.assertIsNotNone(temp_path)
+            self.assertEqual(resolved, temp_path)
+            norm_root = ET.fromstring(resolved.read_bytes())
+            self.assertEqual(len(norm_root.find(f"{{{csl_ns}}}bibliography").findall(f"{{{csl_ns}}}layout")), 1)
+            # Source CSL must remain untouched
+            orig_after = ET.fromstring(profiles.DEFAULT_CSL_PATH.read_bytes())
+            self.assertEqual(len(orig_after.find(f"{{{csl_ns}}}bibliography").findall(f"{{{csl_ns}}}layout")), 2)
+
 
 class FigureAndTableFieldTests(unittest.TestCase):
     def test_figure_fields_use_bp_bookmark_and_preserve_prefix(self):
@@ -226,6 +240,116 @@ class FigureAndTableFieldTests(unittest.TestCase):
             self.assertEqual(info["content_tables"], 1)
             self.assertEqual(info["equation_tables"], 1)
             self.assertEqual(info["table_bookmarks"], ["_BPTable1"])
+            self.assertEqual(info["equation_bookmarks"], ["_BPEquation1"])
+
+    def test_cross_run_cjk_split_figure_and_table_references(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            docx = Path(tmp) / "split.docx"
+            _make_minimal_docx(
+                docx,
+                "<w:p>"
+                '<w:r><w:rPr><w:rFonts w:hint="eastAsia"/></w:rPr><w:t>如图1所示（见</w:t></w:r>'
+                '<w:r><w:t xml:space="preserve"> Fig. </w:t></w:r>'
+                '<w:r><w:rPr><w:rFonts w:hint="eastAsia"/></w:rPr><w:t>1），另见</w:t></w:r>'
+                '<w:r><w:t xml:space="preserve"> Table</w:t></w:r>'
+                '<w:r><w:rPr><w:rFonts w:hint="eastAsia"/></w:rPr><w:t> 1）。</w:t></w:r>'
+                "</w:p>"
+                "<w:p><w:r><w:t>DOCX_FIGURE_CAPTION_1</w:t></w:r></w:p>"
+                "<w:p><w:r><w:t>DOCX_TABLE_CAPTION_1</w:t></w:r></w:p>"
+                "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc></w:tr></w:tbl>",
+            )
+            fig_meta = [
+                {
+                    "number": 1,
+                    "image": Path(tmp) / "dummy.png",
+                    "caption": "示意图",
+                    "title_en": None,
+                    "width_mm": 110.0,
+                    "reference_prefixes": ["图", "Fig.", "Figure"],
+                    "caption_label": "图",
+                    "english_caption_label": "Fig.",
+                    "sequence": "Figure",
+                }
+            ]
+            tbl_meta = [
+                {
+                    "number": 1,
+                    "caption": "指标表",
+                    "title_en": None,
+                    "reference_prefixes": ["表", "Table", "Tab."],
+                    "caption_label": "表",
+                    "english_caption_label": "Table",
+                    "sequence": "Table",
+                }
+            ]
+            convert.add_figure_fields(docx, fig_meta)
+            tables.add_table_fields(docx, tbl_meta, explicit_anchors=True)
+            info = zotero_bridge.inspect_docx(docx)
+            self.assertEqual(info["ref_fields"], 3)  # 图1 + split Fig. 1 + split Table 1
+            with zipfile.ZipFile(docx) as z:
+                root = ET.fromstring(z.read("word/document.xml"))
+            first_p = root.find(f".//{W}body/{W}p")
+            self.assertEqual(paragraph_text(first_p), "如图1所示（见 Fig. 1），另见 Table 1）。")
+
+    def test_table_notes_and_academic_zh_style(self):
+        with zipfile.ZipFile(profiles.resolve_reference_docx()) as z:
+            styles_root = ET.fromstring(z.read("word/styles.xml"))
+        table_note_style = next(
+            (s for s in styles_root.findall(f"{W}style") if s.get(f"{W}styleId") == "TableNote"),
+            None,
+        )
+        self.assertIsNotNone(table_note_style)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            docx = Path(tmp) / "notes.docx"
+            _make_minimal_docx(
+                docx,
+                "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"
+                "<w:p><w:r><w:t>注：统计口径一致。</w:t></w:r></w:p>"
+                "<w:p><w:r><w:t>Note: Source verified.</w:t></w:r></w:p>"
+                "<w:p><w:r><w:t>正文段落不应受影响。</w:t></w:r></w:p>",
+            )
+            styled = tables.apply_table_notes(docx)
+            self.assertEqual(styled, 2)
+            with zipfile.ZipFile(docx) as z:
+                root = ET.fromstring(z.read("word/document.xml"))
+            paras = root.findall(f"{W}body/{W}p")
+            for p in paras[:2]:
+                ind = p.find(f"{W}pPr/{W}ind")
+                self.assertEqual(ind.get(f"{W}firstLine"), "0")
+                sz = p.find(f"{W}r/{W}rPr/{W}sz")
+                self.assertEqual(sz.get(f"{W}val"), "19")
+            self.assertIsNone(paras[2].find(f"{W}pPr"))
+
+    def test_equation_seq_and_explicit_prefix_ref_preserve_omml_and_lists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            docx = Path(tmp) / "eq_refs.docx"
+            _make_minimal_docx(
+                docx,
+                "<w:p>"
+                '<w:r><w:t>如式（1）所示（see Eq. </w:t></w:r>'
+                '<w:r><w:t>(1)），但列表 (1) 第一项不应误改，附录式 (A.1) 保持静态。</w:t></w:r>'
+                "</w:p>"
+                "<w:p><m:oMathPara><m:oMath><m:r><m:t>y=ax+b</m:t></m:r></m:oMath></m:oMathPara></w:p>"
+                "<w:p><m:oMathPara><m:oMath><m:r><m:t>z=1</m:t></m:r></m:oMath></m:oMathPara></w:p>",
+            )
+            convert.restore_equation_tags(docx, ["(1)", "A.1"])
+            info = zotero_bridge.inspect_docx(docx)
+            self.assertEqual(info["equation_bookmarks"], ["_BPEquation1"])
+            self.assertEqual(info["seq_fields"], 1)
+            self.assertEqual(info["ref_fields"], 2)  # 式（1） + Eq. (1), NOT bare (1)
+            self.assertEqual(info["equation_tables"], 2)
+
+            with zipfile.ZipFile(docx) as z:
+                root = ET.fromstring(z.read("word/document.xml"))
+            first_p = root.find(f"{W}body/{W}p")
+            self.assertEqual(
+                paragraph_text(first_p),
+                "如式（1）所示（see Eq. (1)），但列表 (1) 第一项不应误改，附录式 (A.1) 保持静态。",
+            )
+            eq_tables = root.findall(f"{W}body/{W}tbl")
+            self.assertIsNotNone(eq_tables[0].find(f".//{M}oMathPara"))
+            self.assertEqual(paragraph_text(eq_tables[1]), "A.1")
 
 
 class FilterOriginTests(unittest.TestCase):

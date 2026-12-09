@@ -22,9 +22,9 @@ from butterpaper.docx_xml import (
     docx_text_width_mm,
     field_runs,
     find_pandoc,
-    iter_plain_runs,
     paragraph_text,
     register_namespaces,
+    replace_plain_matches_in_paragraph,
     rewrite_package,
     run_with_text,
     set_paragraph_property,
@@ -32,9 +32,10 @@ from butterpaper.docx_xml import (
 )
 from butterpaper.frontmatter import load_butterpaper_config
 from butterpaper.inline_assets import extract_inline_figures, extract_inline_tables
-from butterpaper.profiles import DEFAULT_PROFILE, resolve_reference_docx
+from butterpaper.profiles import DEFAULT_CSL_PATH, DEFAULT_PROFILE, get_profile, resolve_reference_docx
 from butterpaper.tables import (
     add_table_fields,
+    apply_table_notes,
     load_table_manifest,
     prepare_table_anchors_in_markdown,
 )
@@ -106,7 +107,15 @@ def _equation_paragraph(source: ET.Element, alignment: str) -> ET.Element:
 
 
 def _numbered_equation_table(
-    paragraph: ET.Element, label: str, text_width: int, label_width: int
+    paragraph: ET.Element,
+    label: str,
+    text_width: int,
+    label_width: int,
+    *,
+    bookmark_name: str | None = None,
+    bookmark_id: int | None = None,
+    seq_number: int | None = None,
+    sequence: str = "Equation",
 ) -> ET.Element:
     center_width = text_width - 2 * label_width
     if center_width <= 0:
@@ -160,9 +169,19 @@ def _numbered_equation_table(
             for child in list(number_paragraph):
                 if child.tag != f"{W}pPr":
                     number_paragraph.remove(child)
-            run = ET.SubElement(number_paragraph, f"{W}r")
-            text = ET.SubElement(run, f"{W}t")
-            text.text = label
+            if bookmark_name and bookmark_id is not None and seq_number is not None:
+                for part in (
+                    run_with_text("(", None),
+                    bookmark_element(bookmark_name, bookmark_id, True),
+                    *field_runs(f"SEQ {sequence} \\* ARABIC", str(seq_number), None),
+                    bookmark_element(bookmark_name, bookmark_id, False),
+                    run_with_text(")", None),
+                ):
+                    number_paragraph.append(part)
+            else:
+                run = ET.SubElement(number_paragraph, f"{W}r")
+                text = ET.SubElement(run, f"{W}t")
+                text.text = label
             cell.append(number_paragraph)
     return table
 
@@ -199,8 +218,20 @@ def align_first_paragraph_indent(docx_path: Path) -> None:
     rewrite_package(docx_path, {member: patched})
 
 
-def restore_equation_tags(docx_path: Path, labels: list[str | None]) -> None:
-    """Restore equation labels omitted by Pandoc's DOCX writer."""
+def _equation_reference_pattern(number: int) -> re.Pattern[str]:
+    return re.compile(
+        rf"(?P<prefix>公式|式|Equations?|Eqs?\.)(?P<space>\s*)"
+        rf"(?:(?P<open>[（(])(?P<inner>\s*){number}(?P<trail>\s*)(?P<close>[）)])|{number}(?!\d))"
+    )
+
+
+def restore_equation_tags(
+    docx_path: Path,
+    labels: list[str | None],
+    *,
+    auto_refs: bool = True,
+) -> None:
+    """Restore equation labels omitted by Pandoc's DOCX writer and add SEQ/REF fields for integer tags."""
     if not any(labels):
         return
 
@@ -221,10 +252,18 @@ def restore_equation_tags(docx_path: Path, labels: list[str | None]) -> None:
             f"{len(math_paragraphs)} Word display-math paragraphs."
         )
 
+    bookmarks = [element for element in root.iter(f"{W}bookmarkStart")]
+    used_ids = [int(item.get(f"{W}id", "0")) for item in bookmarks]
+    next_id = max(used_ids, default=0) + 1
+    used_names = {item.get(f"{W}name", "") for item in bookmarks}
+
     text_width = text_width_twips_from_root(root)
     longest_label = max((len(label) for label in labels if label), default=4)
     label_width = max(480, 120 * longest_label)
     parents = {child: parent for parent in root.iter() for child in parent}
+
+    seq_numbers: list[int] = []
+    seen_seq_numbers: set[int] = set()
     for paragraph, label in zip(math_paragraphs, labels):
         if label is None:
             continue
@@ -232,9 +271,75 @@ def restore_equation_tags(docx_path: Path, labels: list[str | None]) -> None:
         if parent is None or parent.tag != f"{W}body":
             raise ValueError("Numbered display equations must be top-level blocks.")
         index = list(parent).index(paragraph)
-        table = _numbered_equation_table(paragraph, label, text_width, label_width)
+
+        int_match = re.fullmatch(r"\(([1-9]\d*)\)", label) if auto_refs else None
+        if int_match:
+            seq_num = int(int_match.group(1))
+            if seq_num in seen_seq_numbers:
+                raise ValueError(f"Duplicate integer equation number in document: {seq_num}.")
+            seen_seq_numbers.add(seq_num)
+            bookmark_name = f"_BPEquation{seq_num}"
+            if bookmark_name in used_names:
+                raise ValueError(f"Word bookmark already exists: {bookmark_name}")
+            used_names.add(bookmark_name)
+            bookmark_id = next_id
+            next_id += 1
+            seq_numbers.append(seq_num)
+            table = _numbered_equation_table(
+                paragraph,
+                label,
+                text_width,
+                label_width,
+                bookmark_name=bookmark_name,
+                bookmark_id=bookmark_id,
+                seq_number=seq_num,
+            )
+        else:
+            table = _numbered_equation_table(paragraph, label, text_width, label_width)
         parent.remove(paragraph)
         parent.insert(index, table)
+
+    if auto_refs and seq_numbers:
+        eq_paragraphs = {
+            p
+            for tbl in root.iter(f"{W}tbl")
+            if tbl.find(f".//{M}oMathPara") is not None
+            for p in tbl.iter(f"{W}p")
+        }
+        patterns = [(num, _equation_reference_pattern(num)) for num in seq_numbers]
+
+        def _find_next_equation_match(combined: str):
+            candidates: list[tuple[int, int, re.Match[str]]] = []
+            for num, pattern in patterns:
+                match = pattern.search(combined)
+                if match:
+                    candidates.append((match.start(), num, match))
+            if not candidates:
+                return None
+            _, num, match = min(candidates, key=lambda item: item[0])
+            lead = (
+                match.group("prefix")
+                + match.group("space")
+                + (match.group("open") or "")
+                + (match.group("inner") or "")
+            )
+            tail = (match.group("trail") or "") + (match.group("close") or "")
+
+            def _build(first_rpr: ET.Element | None, last_rpr: ET.Element | None) -> list[ET.Element]:
+                parts = [
+                    run_with_text(lead, first_rpr),
+                    *field_runs(f"REF _BPEquation{num} \\h \\* MERGEFORMAT", str(num), first_rpr),
+                ]
+                if tail:
+                    parts.append(run_with_text(tail, last_rpr))
+                return parts
+
+            return match.start(), match.end(), _build
+
+        for paragraph in list(root.iter(f"{W}p")):
+            if paragraph in eq_paragraphs:
+                continue
+            replace_plain_matches_in_paragraph(paragraph, _find_next_equation_match)
 
     patched_xml = ET.tostring(root, encoding="utf-8", xml_declaration=True)
     rewrite_package(docx_path, {document_name: patched_xml})
@@ -406,37 +511,6 @@ def add_figures_to_markdown(markdown: str, figures: list[dict[str, object]]) -> 
     return "\n".join(output) + ("\n" if markdown.endswith("\n") else "")
 
 
-def _replace_token_run(
-    paragraph: ET.Element,
-    run: ET.Element,
-    token: str,
-    replacement: list[ET.Element],
-) -> bool:
-    texts = run.findall(f"{W}t")
-    if len(texts) != 1 or any(child.tag not in (f"{W}rPr", f"{W}t") for child in run):
-        raise ValueError("A figure reference spans formatted or non-text Word runs.")
-    text_node = texts[0]
-    current = text_node.text or ""
-    start = current.find(token)
-    if start < 0:
-        return False
-    parent = next((candidate for candidate in paragraph.iter() if run in list(candidate)), None)
-    if parent is None:
-        raise ValueError("Could not locate a paragraph parent for a figure reference.")
-    run_properties = run.find(f"{W}rPr")
-    index = list(parent).index(run)
-    additions: list[ET.Element] = []
-    if current[:start]:
-        additions.append(run_with_text(current[:start], run_properties))
-    additions.extend(replacement)
-    if current[start + len(token):]:
-        additions.append(run_with_text(current[start + len(token):], run_properties))
-    parent.remove(run)
-    for offset, node in enumerate(additions):
-        parent.insert(index + offset, node)
-    return True
-
-
 def add_figure_fields(
     docx_path: Path,
     figures: list[dict[str, object]],
@@ -533,41 +607,30 @@ def add_figure_fields(
             caption_parent.insert(list(caption_parent).index(caption) + 1, english_caption)
             caption_paragraphs_set.add(english_caption)
 
+    def _find_next_figure_match(combined: str):
+        candidates: list[tuple[int, int, re.Match[str]]] = []
+        for figure in figures:
+            match = _figure_reference_pattern(figure).search(combined)
+            if match:
+                candidates.append((match.start(), int(figure["number"]), match))
+        if not candidates:
+            return None
+        _, number, match = min(candidates, key=lambda item: item[0])
+        prefix_text = match.group("prefix") + match.group("space")
+
+        def _build(first_rpr: ET.Element | None, _last_rpr: ET.Element | None) -> list[ET.Element]:
+            reference_hits[number] += 1
+            return [
+                run_with_text(prefix_text, first_rpr),
+                *field_runs(f"REF _BPFigure{number} \\h \\* MERGEFORMAT", str(number), first_rpr),
+            ]
+
+        return match.start(), match.end(), _build
+
     for paragraph in list(root.iter(f"{W}p")):
         if paragraph in caption_paragraphs_set:
             continue
-        while True:
-            replaced = False
-            for run in list(iter_plain_runs(paragraph)):
-                nodes = run.findall(f"{W}t")
-                if len(nodes) != 1:
-                    combined = "".join(node.text or "" for node in nodes)
-                    if any(_figure_reference_pattern(figure).search(combined) for figure in figures):
-                        raise ValueError("A figure reference is split across Word text nodes.")
-                    continue
-                text = nodes[0].text or ""
-                candidates: list[tuple[int, int, re.Match[str]]] = []
-                for figure in figures:
-                    match = _figure_reference_pattern(figure).search(text)
-                    if match:
-                        candidates.append((match.start(), int(figure["number"]), match))
-                if not candidates:
-                    continue
-                _, number, match = min(candidates, key=lambda item: item[0])
-                token = match.group(0)
-                rpr = run.find(f"{W}rPr")
-                prefix_text = match.group("prefix") + match.group("space")
-                replacement = [
-                    run_with_text(prefix_text, rpr),
-                    *field_runs(f"REF _BPFigure{number} \\h \\* MERGEFORMAT", str(number), rpr),
-                ]
-                if not _replace_token_run(paragraph, run, token, replacement):
-                    raise ValueError(f"Could not replace figure reference {token!r}.")
-                reference_hits[number] += 1
-                replaced = True
-                break
-            if not replaced:
-                break
+        replace_plain_matches_in_paragraph(paragraph, _find_next_figure_match)
 
     if strict_numbers is not None:
         missing_references = [
@@ -633,6 +696,45 @@ def absolute(path: Path) -> Path:
     return path.expanduser().resolve()
 
 
+def _prepare_pandoc_csl(csl_path: Path, tmp_dir: Path) -> tuple[Path, Path | None]:
+    """Normalize CSL-M dual-<layout> styles into a single-<layout> temp CSL for Pandoc --citeproc."""
+    csl_ns = "http://purl.org/net/xbiblio/csl"
+    raw = csl_path.read_bytes()
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        return csl_path, None
+
+    changed = False
+    for section_name in ("citation", "bibliography"):
+        section = root.find(f"{{{csl_ns}}}{section_name}")
+        if section is None:
+            continue
+        layouts = section.findall(f"{{{csl_ns}}}layout")
+        if len(layouts) <= 1:
+            continue
+        keep = next((el for el in layouts if not el.get("locale")), layouts[-1])
+        for el in layouts:
+            if el is not keep:
+                section.remove(el)
+        changed = True
+
+    if not changed:
+        return csl_path, None
+
+    ET.register_namespace("", csl_ns)
+    serialized = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    with tempfile.NamedTemporaryFile(
+        prefix=".bp-csl-",
+        suffix=".csl",
+        dir=tmp_dir,
+        delete=False,
+    ) as handle:
+        handle.write(serialized)
+        tmp_path = Path(handle.name)
+    return tmp_path, tmp_path
+
+
 def run_build(args: argparse.Namespace) -> int:
     if args.input is None:
         build_parser().print_help()
@@ -685,8 +787,8 @@ def run_build(args: argparse.Namespace) -> int:
         print("pandoc was not found on PATH (or BUTTERPAPER_PANDOC).", file=sys.stderr)
         return 2
 
-    bibliography = [absolute(path) for path in args.bibliography]
-    csl = absolute(args.csl) if args.csl else None
+    cli_bibliography = [absolute(path) for path in args.bibliography]
+    cli_csl = absolute(args.csl) if args.csl else None
     figure_manifest = (
         absolute(args.figure_manifest)
         if args.figure_manifest is not None
@@ -706,7 +808,7 @@ def run_build(args: argparse.Namespace) -> int:
         print("--zotero-live cannot be combined with --zotero-restore.", file=sys.stderr)
         return 2
 
-    if args.plain or (bibliography or csl) and not (args.zotero_live or args.zotero_restore):
+    if args.plain or (cli_bibliography or cli_csl) and not (args.zotero_live or args.zotero_restore):
         zotero_live = False
         zotero_restore = False
     elif args.zotero_live:
@@ -719,6 +821,33 @@ def run_build(args: argparse.Namespace) -> int:
         fm_mode = str(fm.get("mode", "plain"))
         zotero_live = fm_mode == "live"
         zotero_restore = fm_mode == "restore"
+
+    if (zotero_live or zotero_restore) and (cli_bibliography or cli_csl):
+        print("Live/archived Zotero citations cannot be combined with --bibliography or --csl.", file=sys.stderr)
+        return 2
+
+    if not zotero_live and not zotero_restore:
+        fm_bibs = fm.get("bibliography") if isinstance(fm.get("bibliography"), list) else []
+        bibliography = cli_bibliography if cli_bibliography else [p for p in fm_bibs if isinstance(p, Path)]
+        fm_csl = fm.get("csl") if isinstance(fm.get("csl"), Path) else None
+        csl = cli_csl if cli_csl is not None else fm_csl
+        if bibliography and csl is None:
+            profile_csl = get_profile(effective_profile).get("default_csl_path")
+            csl = (
+                Path(profile_csl)
+                if isinstance(profile_csl, Path) and profile_csl.is_file()
+                else DEFAULT_CSL_PATH
+            )
+    else:
+        # YAML bp_bibliography / bp_csl only apply to plain/static builds so one 00-总控.md works in both modes.
+        bibliography = []
+        csl = None
+
+    extra_asset_dirs = (
+        [p for p in fm["asset_dirs"] if isinstance(p, Path)]
+        if isinstance(fm.get("asset_dirs"), list)
+        else []
+    )
 
     zotero_style = (
         args.zotero_style
@@ -746,9 +875,6 @@ def run_build(args: argparse.Namespace) -> int:
 
     if bool(cache_csl) != bool(cache_items) or (cache_csl and not zotero_live):
         print("--zotero-cache-csl and --zotero-cache-items must be used together with --zotero-live.", file=sys.stderr)
-        return 2
-    if (zotero_live or zotero_restore) and (bibliography or csl):
-        print("Live/archived Zotero citations cannot be combined with --bibliography or --csl.", file=sys.stderr)
         return 2
     if args.zotero_filter and not zotero_live:
         print("--zotero-filter requires --zotero-live.", file=sys.stderr)
@@ -784,6 +910,7 @@ def run_build(args: argparse.Namespace) -> int:
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary: Path | None = None
     temporary_markdown: Path | None = None
+    temporary_csl: Path | None = None
     try:
         archive = None
         if zotero_restore:
@@ -792,7 +919,12 @@ def run_build(args: argparse.Namespace) -> int:
         else:
             chapter_paths = fm.get("chapters")
             if isinstance(chapter_paths, list) and chapter_paths:
-                source_markdown, _ = assemble_chapters(source, source_markdown, chapter_paths)
+                source_markdown, _ = assemble_chapters(
+                    source,
+                    source_markdown,
+                    chapter_paths,
+                    extra_asset_dirs=extra_asset_dirs,
+                )
         labels = equation_tags(source_markdown)
 
         effective_auto_refs = (not args.no_auto_refs) and bool(fm.get("auto_refs", True))
@@ -819,6 +951,7 @@ def run_build(args: argparse.Namespace) -> int:
                 source.parent,
                 text_width_mm,
                 reserved_numbers=strict_figure_numbers,
+                extra_asset_dirs=extra_asset_dirs,
             )
             if inline_figures:
                 figures.extend(inline_figures)
@@ -862,8 +995,13 @@ def run_build(args: argparse.Namespace) -> int:
             temporary = Path(handle.name)
 
         resource_paths = [str(source.parent)]
-        for extra_dir in (source.parent / "assets", source.parent / "figures", source.parent / "images"):
-            if extra_dir.is_dir():
+        for extra_dir in (
+            source.parent / "assets",
+            source.parent / "figures",
+            source.parent / "images",
+            *extra_asset_dirs,
+        ):
+            if extra_dir.is_dir() and str(extra_dir) not in resource_paths:
                 resource_paths.append(str(extra_dir))
 
         command = [
@@ -909,7 +1047,8 @@ def run_build(args: argparse.Namespace) -> int:
         for bib in bibliography:
             command.append(f"--bibliography={bib}")
         if csl:
-            command.append(f"--csl={csl}")
+            effective_pandoc_csl, temporary_csl = _prepare_pandoc_csl(csl, target.parent)
+            command.append(f"--csl={effective_pandoc_csl}")
         if effective_toc:
             command.extend(["--toc", f"--toc-depth={effective_toc_depth}"])
         if effective_number_sections:
@@ -963,7 +1102,8 @@ def run_build(args: argparse.Namespace) -> int:
                 explicit_anchors=table_explicit_anchors,
                 require_references=table_require_refs,
             )
-        restore_equation_tags(temporary, labels)
+        apply_table_notes(temporary)
+        restore_equation_tags(temporary, labels, auto_refs=effective_auto_refs)
         if archive:
             from butterpaper.zotero_bridge import restore_fields
             restore_fields(temporary, archive)
@@ -999,6 +1139,8 @@ def run_build(args: argparse.Namespace) -> int:
             temporary.unlink()
         if temporary_markdown and temporary_markdown.exists():
             temporary_markdown.unlink()
+        if temporary_csl and temporary_csl.exists():
+            temporary_csl.unlink()
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -136,8 +136,14 @@ def _collect_all_field_instructions(root: ET.Element) -> list[str]:
     return instructions
 
 
+def _paragraph_style_id(paragraph: ET.Element) -> str | None:
+    ppr = paragraph.find(W + "pPr")
+    ps = ppr.find(W + "pStyle") if ppr is not None else None
+    return ps.get(W + "val") if ps is not None else None
+
+
 def inspect_docx(path: Path) -> dict:
-    """Inspect Zotero fields, document preferences, figure/table SEQ/REF fields, and equations."""
+    """Inspect Zotero fields, document preferences, figure/table/equation SEQ/REF fields, and table notes."""
     with zipfile.ZipFile(path) as z:
         root = ET.fromstring(z.read("word/document.xml"))
         zotero_prefs: list[str] = []
@@ -163,6 +169,7 @@ def inspect_docx(path: Path) -> dict:
     content_tables = sum(
         1 for tbl in root.iter(W + "tbl") if tbl.find(f".//{M}oMathPara") is None
     )
+    table_notes = sum(1 for p in root.iter(W + "p") if _paragraph_style_id(p) == "TableNote")
     return {
         "citation_fields": sum(r["kind"] == "citation" for r in records),
         "bibliography_fields": sum(r["kind"] == "bibliography" for r in records),
@@ -171,8 +178,10 @@ def inspect_docx(path: Path) -> dict:
         "ref_fields": len(ref_fields),
         "figure_bookmarks": [b for b in bookmarks if b.startswith("_BPFigure")],
         "table_bookmarks": [b for b in bookmarks if b.startswith("_BPTable")],
+        "equation_bookmarks": [b for b in bookmarks if b.startswith("_BPEquation")],
         "equation_tables": equation_tables,
         "content_tables": content_tables,
+        "table_notes": table_notes,
         "field_codes": [r["field_code"] for r in records],
     }
 

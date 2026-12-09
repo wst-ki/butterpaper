@@ -14,6 +14,7 @@ import re
 import sys
 from pathlib import Path
 
+from butterpaper.bibtex import load_bibtex_files
 from butterpaper.chapters import assemble_chapters, split_frontmatter
 from butterpaper.frontmatter import load_butterpaper_config
 from butterpaper.zotero_audit import (
@@ -177,11 +178,13 @@ def check_literature_matrix(
     source_path: Path,
     *,
     matrix_path: Path | None = None,
+    bib_paths: list[Path] | None = None,
+    no_bib: bool = False,
     zotero: bool = False,
     api_base: str = "http://127.0.0.1:23119/api/",
     collections: list[str] | None = None,
 ) -> tuple[dict[str, object], list[dict]]:
-    """Reconcile literature matrix, manuscript/chapter citations, and optional Zotero library."""
+    """Reconcile literature matrix, optional .bib catalog, chapter citations, and optional Zotero."""
     source = source_path.expanduser().resolve()
     if not source.is_file():
         raise ValueError(f"Markdown source does not exist: {source}")
@@ -268,6 +271,50 @@ def check_literature_matrix(
         if key not in planned_set
     ]
 
+    bib_report = None
+    if not no_bib:
+        resolved_bibs: list[Path] = []
+        if bib_paths:
+            resolved_bibs = [p.expanduser().resolve() for p in bib_paths]
+        elif isinstance(fm.get("bibliography"), list) and fm["bibliography"]:
+            resolved_bibs = [
+                p
+                for p in fm["bibliography"]
+                if isinstance(p, Path) and p.suffix.lower() == ".bib"
+            ]
+        else:
+            default_bib = (source.parent / "references.bib").resolve()
+            if default_bib.is_file():
+                resolved_bibs = [default_bib]
+
+        if resolved_bibs:
+            bib_data = load_bibtex_files(resolved_bibs)
+            bib_keys: list[str] = bib_data["keys"]
+            bib_set = set(bib_keys)
+            planned_missing_in_bib = [key for key in planned_keys if key not in bib_set]
+            cited_missing_in_bib = [key for key in cited_order if key not in bib_set]
+            bib_unused_in_matrix = [key for key in bib_keys if key not in planned_set]
+            bib_unused_in_text = [key for key in bib_keys if key not in cited_set]
+            bib_report = {
+                "files": bib_data["files"],
+                "summary": {
+                    "bib_total": len(bib_keys),
+                    "total_entries": bib_data["total_entries"],
+                    "duplicate_keys": len(bib_data["duplicate_keys"]),
+                    "case_conflicts": len(bib_data["case_conflicts"]),
+                    "planned_missing_in_bib": len(planned_missing_in_bib),
+                    "cited_missing_in_bib": len(cited_missing_in_bib),
+                    "bib_unused_in_matrix": len(bib_unused_in_matrix),
+                    "bib_unused_in_text": len(bib_unused_in_text),
+                },
+                "duplicate_keys": bib_data["duplicate_keys"],
+                "case_conflicts": bib_data["case_conflicts"],
+                "planned_missing_in_bib": planned_missing_in_bib,
+                "cited_missing_in_bib": cited_missing_in_bib,
+                "bib_unused_in_matrix": bib_unused_in_matrix,
+                "bib_unused_in_text": bib_unused_in_text,
+            }
+
     zotero_report = None
     csl_items: list[dict] = []
     if zotero:
@@ -326,6 +373,8 @@ def check_literature_matrix(
         "cited_not_planned": cited_not_planned,
         "invalid_matrix_rows": parsed_matrix["invalid_rows"],
     }
+    if bib_report is not None:
+        report["bibliography"] = bib_report
     if zotero_report is not None:
         report["zotero"] = zotero_report
 
@@ -335,18 +384,20 @@ def check_literature_matrix(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="butterpaper matrix",
-        description="Check consistency between 00-文献规划表.md, manuscript/chapter [@citekey] citations, and Zotero.",
+        description="Check consistency between 00-文献规划表.md, optional references.bib, manuscript/chapter [@citekey], and Zotero.",
     )
     sub = parser.add_subparsers(dest="action", required=True)
-    p_check = sub.add_parser("check", help="Run two-way or three-way (+ --zotero) matrix reconciliation")
+    p_check = sub.add_parser("check", help="Run two-way, three-way, or four-way (+ .bib / --zotero) matrix reconciliation")
     p_check.add_argument("source", type=Path, help="Master Markdown (with bp_chapters) or single chapter Markdown")
     p_check.add_argument("--matrix", type=Path, help="Path to literature matrix Markdown (default: YAML bp_literature_matrix or 00-文献规划表.md)")
+    p_check.add_argument("--bib", action="append", type=Path, default=None, help="BibTeX file path (defaults to YAML bp_bibliography or references.bib if present)")
+    p_check.add_argument("--no-bib", action="store_true", help="Skip automatic references.bib verification")
     p_check.add_argument("--zotero", action="store_true", help="Also verify all citekeys against Zotero Local API")
     p_check.add_argument("--collection", action="append", default=None, help="Zotero collection path (falls back to YAML bp_zotero_collection)")
     p_check.add_argument("--api-base", default="http://127.0.0.1:23119/api/")
     p_check.add_argument("--output", type=Path, help="Optional path to save JSON report")
     p_check.add_argument("--csl-output", type=Path, help="Optional .csl.json export (requires --zotero and all keys matched)")
-    p_check.add_argument("--strict", action="store_true", help="Return non-zero if any discrepancy or Zotero mismatch exists")
+    p_check.add_argument("--strict", action="store_true", help="Return non-zero if any discrepancy, .bib mismatch, or Zotero mismatch exists")
     p_check.add_argument("--force", action="store_true")
 
     args = parser.parse_args(argv)
@@ -356,6 +407,8 @@ def main(argv: list[str] | None = None) -> int:
         report, csl_items = check_literature_matrix(
             args.source,
             matrix_path=args.matrix,
+            bib_paths=args.bib,
+            no_bib=args.no_bib,
             zotero=args.zotero,
             api_base=args.api_base,
             collections=args.collection,
@@ -376,10 +429,21 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report, ensure_ascii=False, indent=2))
         if args.strict:
             s = report["summary"]
+            bib_rep = report.get("bibliography")
+            has_bib_gap = bool(
+                bib_rep
+                and (
+                    bib_rep["summary"]["duplicate_keys"]
+                    or bib_rep["summary"]["case_conflicts"]
+                    or bib_rep["summary"]["planned_missing_in_bib"]
+                    or bib_rep["summary"]["cited_missing_in_bib"]
+                )
+            )
             has_gap = bool(
                 s["planned_not_cited"]
                 or s["cited_not_planned"]
                 or s["invalid_matrix_rows"]
+                or has_bib_gap
                 or (args.zotero and (report["zotero"]["summary"]["unmatched"] or report["zotero"]["summary"]["ambiguous"]))
             )
             return 1 if has_gap else 0

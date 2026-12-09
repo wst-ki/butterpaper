@@ -202,6 +202,117 @@ def iter_plain_runs(paragraph: ET.Element):
                     depth -= 1
 
 
+def iter_plain_run_segments(paragraph: ET.Element) -> list[list[ET.Element]]:
+    """Group contiguous non-field plain-text w:r siblings in a paragraph into segments.
+
+    Word fields (w:fldChar / w:fldSimple), math containers, bookmarks, hyperlinks, and runs
+    containing non-text elements (e.g. w:drawing, w:tab, w:br) act as segment boundaries.
+    """
+    segments: list[list[ET.Element]] = []
+    current: list[ET.Element] = []
+    depth = 0
+    allowed_tags = {f"{W}rPr", f"{W}t"}
+
+    for child in list(paragraph):
+        if child.tag in {f"{W}del", f"{W}moveFrom", f"{W}fldSimple"}:
+            if current:
+                segments.append(current)
+                current = []
+            continue
+        if child.tag == f"{W}r":
+            fld_chars = [node.get(f"{W}fldCharType") for node in child.findall(f"{W}fldChar")]
+            if fld_chars:
+                for event in fld_chars:
+                    if event == "begin":
+                        depth += 1
+                    elif event == "end" and depth > 0:
+                        depth -= 1
+                if current:
+                    segments.append(current)
+                    current = []
+                continue
+            is_plain = (
+                depth == 0
+                and bool(child.findall(f"{W}t"))
+                and all(sub.tag in allowed_tags for sub in child)
+            )
+            if is_plain:
+                current.append(child)
+            elif current:
+                segments.append(current)
+                current = []
+        else:
+            for event_node in child.iter(f"{W}fldChar"):
+                event = event_node.get(f"{W}fldCharType")
+                if event == "begin":
+                    depth += 1
+                elif event == "end" and depth > 0:
+                    depth -= 1
+            if current:
+                segments.append(current)
+                current = []
+
+    if current:
+        segments.append(current)
+    return segments
+
+
+def replace_plain_matches_in_paragraph(paragraph: ET.Element, find_next_match) -> int:
+    """Replace regex/token matches across contiguous plain w:r runs in one paragraph.
+
+    `find_next_match(combined_text)` must return `(start, end, build_replacement)` or None,
+    where `build_replacement(first_rpr, last_rpr)` returns replacement `w:r` elements.
+    """
+    hits = 0
+    while True:
+        replaced = False
+        for segment in iter_plain_run_segments(paragraph):
+            spans: list[tuple[int, int, ET.Element, str]] = []
+            cursor = 0
+            for run in segment:
+                run_text = "".join(node.text or "" for node in run.findall(f"{W}t"))
+                spans.append((cursor, cursor + len(run_text), run, run_text))
+                cursor += len(run_text)
+            combined = "".join(item[3] for item in spans)
+            match_info = find_next_match(combined)
+            if match_info is None:
+                continue
+            match_start, match_end, build_replacement = match_info
+            if match_end <= match_start:
+                raise ValueError("Match end must exceed match start when replacing Word runs.")
+
+            i_first = next(idx for idx, (_, end, _, _) in enumerate(spans) if end > match_start)
+            i_last = next(idx for idx, (_, end, _, _) in enumerate(spans) if end >= match_end)
+
+            first_start, _, first_run, first_text = spans[i_first]
+            last_start, _, last_run, last_text = spans[i_last]
+            first_rpr = first_run.find(f"{W}rPr")
+            last_rpr = last_run.find(f"{W}rPr")
+
+            prefix_remainder = first_text[: match_start - first_start]
+            suffix_remainder = last_text[match_end - last_start :]
+
+            additions: list[ET.Element] = []
+            if prefix_remainder:
+                additions.append(run_with_text(prefix_remainder, first_rpr))
+            additions.extend(build_replacement(first_rpr, last_rpr))
+            if suffix_remainder:
+                additions.append(run_with_text(suffix_remainder, last_rpr))
+
+            insert_index = list(paragraph).index(first_run)
+            for k in range(i_first, i_last + 1):
+                paragraph.remove(spans[k][2])
+            for offset, node in enumerate(additions):
+                paragraph.insert(insert_index + offset, node)
+
+            hits += 1
+            replaced = True
+            break
+        if not replaced:
+            break
+    return hits
+
+
 def find_executable(name: str, env_var: str, fallback_paths: list[str]) -> str | None:
     """Locate an external binary via env override, PATH, or common install paths."""
     override = os.environ.get(env_var)

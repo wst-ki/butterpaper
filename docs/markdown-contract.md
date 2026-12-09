@@ -18,6 +18,11 @@ bp_profile: academic-zh
 bp_mode: live                    # plain | live | restore（默认 plain）
 bp_zotero_style: butterpaper-gbt7714-numeric-superscript
 bp_zotero_collection: 我的论文分类路径
+bp_literature_matrix: 00-文献规划表.md
+bp_bibliography: references.bib
+bp_csl: builtin                    # 或指定外部 .csl（offline --plain 生效，--zotero-live 自动忽略）
+bp_asset_dirs:                     # 可选附加图件目录（Obsidian 附件库回退查找）
+  - assets
 bp_figure_manifest: figures.json
 bp_table_manifest: tables.json
 bp_output: outputs/paper.docx
@@ -32,7 +37,8 @@ bp_force: true
 
 YAML 驱动规则：
 - **一键构建**：配置好 `bp_*` 后，只需运行 `bp build paper.md`（或 `uv run bp build paper.md`；审校只需 `bp audit paper.md --citekeys --output audit.json`）。
-- **路径解析**：`bp_figure_manifest`、`bp_table_manifest`、`bp_output`、`bp_reference_doc`、`bp_zotero_cache_csl`（支持填 `builtin` 指向内置样式）、`bp_zotero_cache_items` 的相对路径统一相对于**当前 `.md` 文件所在目录**解析。
+- **路径解析**：`bp_bibliography`、`bp_csl`（支持 `builtin`）、`bp_asset_dirs`、`bp_figure_manifest`、`bp_table_manifest`、`bp_output`、`bp_reference_doc`、`bp_zotero_cache_csl`（支持填 `builtin` 指向内置样式）、`bp_zotero_cache_items` 的相对路径统一相对于**当前 `.md` 文件所在目录**解析。
+- **双模式兼容**：在 `00-总控.md` 中配置的 `bp_bibliography` 与 `bp_csl` 会在 `--plain` 离线编译时自动生效（生成完整静态参考文献表）；切换到 `--zotero-live` 或 `--zotero-restore` 时会自动忽略这两项 YAML，不产生参数冲突。
 - **优先级**：命令行显式参数 > YAML `bp_*` 配置 > 默认值。若 YAML 写了 `bp_mode: live`，不开 Zotero 想快速预览 Word 排版时直接加 `--plain` 即可临时切回离线模式。
 - **注意**：不要把 `[@citekey]` 写在 YAML 的 `abstract:` 字段里；含引文的摘要请写在正文的 `# 摘要` 段落中。
 
@@ -48,6 +54,7 @@ YAML 驱动规则：
 | `Heading4` | 12 pt | 加粗、非斜体、黑色、左对齐、无缩进、`keepNext` | 四级标题（显式字号字体） |
 | `BodyText` / `FirstParagraph` | 12 pt | 1.5 倍行距、两端对齐、首行缩进 2 字（480 twips） | 正文与标题后首段缩进一致 |
 | `TableCaption` | 10.5 pt | 加粗、非斜体、居中、`keepNext` | 表题紧贴三线表上方 |
+| `TableNote` | 9.5 pt | 常规、左对齐、无首行缩进 | 三线表下方紧邻的 `注：`/`Note:` 表注 |
 | `ImageCaption` | 10 pt | 常规、左对齐、无缩进 | 图注位于图下方 |
 | `Bibliography` | 10.5 pt | 1.25 倍行距、两端对齐、**悬挂缩进 420 twips** | Zotero 活动参考文献表 |
 
@@ -63,7 +70,9 @@ S(t) = \alpha \cdot X(t) + \beta \cdot Z(t) + \varepsilon_t \tag{1}
 $$
 ```
 
-转换器会将带 `\tag` 的独立公式转换为等宽无框三列表格（公式严格居中、编号右对齐垂直居中），且不会与正文内容表格冲突。
+转换器会将带 `\tag` 的独立公式转换为等宽无框三列表格（公式严格居中保持原生可编辑 OMML、编号右对齐垂直居中），且不会与正文内容表格冲突：
+- 纯整数标签 `\tag{N}` 默认在右列写入 `_BPEquation{N}` 书签与 `SEQ Equation \* ARABIC` 域；正文带显式前缀的引用（如 `式（1）`、`公式 (1)`、`Eq. (1)`、`Equation 1`）自动转为 `REF _BPEquation{N}` 域（保留前缀与括号，且不会误改普通的 `(1)` 列表编号）。
+- 非纯整数或带星号标签（如 `\tag*{A.1}`）保持静态原文显示，不覆盖为连续 `SEQ`。
 
 ### 3. 图件与 `SEQ` / `REF` 交叉引用（Obsidian 正文直插优先，兼容 `--figure-manifest`）
 
@@ -162,8 +171,9 @@ Table 1. Summary of core indicators (2000–2020)
 
 确定性行为：
 - 表上方生成 `TableCaption` 样式（带 `keepNext`）的中文表题（书签 `_BPTable{N}` + `SEQ Table \* ARABIC`）及可选英文表题（`REF _BPTable{N}`）。
-- 正文中的 `表1` / `Table 1` / `Tab. 1` 保留前缀与空格，仅将数字转为指向 `_BPTable{N}` 的 Word `REF` 域。
-- 增删图表后，在 macOS Word 按 `Command+A` → `F9`（或 `Fn+F9`）即可刷新全部图/表编号（与 `Zotero → Refresh` 独立）。
+- 紧接三线表下方以 `注：`、`说明：`、`资料来源：`、`数据来源：`、`Note:`、`Source:` 开头的段落（每表最多连续 2 段）自动套用 `TableNote` 样式（9.5 pt、左对齐、无首行缩进）。
+- 正文中的 `表1` / `Table 1` / `Tab. 1`（含中英混排括号如 `（Table 1）`）保留前缀与空格，仅将数字转为指向 `_BPTable{N}` 的 Word `REF` 域。
+- 增删图表公式后，在 macOS Word 按 `Command+A` → `F9`（或 `Fn+F9`）即可刷新全部图/表/公式编号（与 `Zotero → Refresh` 独立）。
 
 ### 5. 引文语法（`[@citekey]` 与旧式数字引用迁移）
 
@@ -190,7 +200,7 @@ bp_force: true
 ```
 
 - 每个章节 `.md` 可保留自己的轻量 YAML 方便单章预览（`butterpaper build 01-引言.md`）；从 `00-总控.md` 编译整篇时自动剥离各章 YAML 并重写子目录相对图片路径。
-- `00-文献规划表.md` 使用标准 Markdown 表格（须包含 `citekey` 列），运行 `bp matrix check 00-总控.md [--zotero]`（或 `uv run bp matrix check ...`）即可一键核对规划表、各章正文 `[@citekey]` 与 Zotero 文库三方一致性。
+- `00-文献规划表.md` 使用标准 Markdown 表格（仅强制包含 `citekey` 列），配合确定性书目文件 `references.bib`，运行 `bp matrix check 00-总控.md [--zotero] [--strict]`（或 `uv run bp matrix check ...`）即可一键完成规划表、`references.bib`、各章正文 `[@citekey]` 与可选 Zotero 文库的四方一致性核对。
 
 ---
 

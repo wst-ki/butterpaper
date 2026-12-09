@@ -2,6 +2,17 @@
 
 All notable changes to Butterpaper are documented in this file.
 
+## v0.4.0 (2026-12-09)
+
+### Highlights
+- **Cross-run plain-text `REF` matcher**: Fixed missed `REF` cross-reference fields when Pandoc splits CJK-adjacent references (such as `（见 Fig. 1）` or `（Table 1）。`) across adjacent `<w:r>` runs via shared `replace_plain_matches_in_paragraph()` in `butterpaper/docx_xml.py`.
+- **Bibliography dual-contract & 4-way matrix check**:
+  - Added YAML `bp_bibliography`, `bp_csl` (including `builtin`), and `bp_asset_dirs` support in `butterpaper/frontmatter.py`, `butterpaper/chapters.py`, and `butterpaper/convert.py`. Offline `--plain` builds automatically use `bp_bibliography` + default profile CSL while staying compatible with `--zotero-live`.
+  - Added zero-dependency `butterpaper/bibtex.py` scanner and upgraded `bp matrix check` (`--bib` / `--no-bib`) to reconcile `00-文献规划表.md ↔ references.bib ↔ [@citekey] ↔ Zotero`, catching missing, duplicate, and case-conflicting BibTeX keys under `--strict`.
+- **Table notes styling (`TableNote`)**: Added `TableNote` (9.5 pt, left-aligned, compact spacing) to `academic-zh/reference.docx` and `apply_table_notes()` in `butterpaper/tables.py` for `注：`/`说明：`/`资料来源：`/`Note:`/`Source:` paragraphs immediately below content tables.
+- **Equation `SEQ`/`REF` fields**: Integer `\tag{N}` equations now receive `_BPEquation{N}` bookmarks and `SEQ Equation \* ARABIC` fields in the right-hand table cell while preserving editable middle-column OMML and static `\tag*{...}` labels; prose references with explicit prefixes (`式`/`公式`/`Eq.`/`Equation`) become `REF` fields without touching bare `(1)` lists.
+- **Zero-warning minimal example**: Added `examples/minimal-paper/references.bib`, equation refs, and table notes for end-to-end offline testing.
+
 ## v0.3.0 (2026-12-09)
 
 Initial public MIT release.

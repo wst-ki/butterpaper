@@ -154,9 +154,10 @@ class CliTests(unittest.TestCase):
             self.assertEqual(report["bibliography_fields"], 1)
             self.assertEqual(report["figure_bookmarks"], ["_BPFigure1"])
             self.assertEqual(report["table_bookmarks"], ["_BPTable1"])
+            self.assertEqual(report["equation_bookmarks"], ["_BPEquation1"])
             self.assertEqual(report["equation_tables"], 1)
             self.assertEqual(report["content_tables"], 1)
-            self.assertEqual(report["seq_fields"], 2)  # 1 figure + 1 table
+            self.assertEqual(report["seq_fields"], 3)  # 1 figure + 1 table + 1 equation
             self.assertEqual(report["ref_fields"], 4)  # prose 图1 + Fig. 1 + prose 表1 + Table 1
 
     @unittest.skipUnless(find_pandoc(), "pandoc not installed on this host")

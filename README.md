@@ -2,10 +2,10 @@
 
 Butterpaper (`bp`) 是面向学术写作的**确定性 `Markdown → DOCX` 出版管线**：固定流程 + 固定格式模板皮肤（非内容模板）+ 固定 Zotero 活动引文域。
 
-> **Early Preview (`v0.3.0`)**：本项目由真实中文/双语学术论文工作流驱动；核心格式契约、公式表、图表 `SEQ`/`REF` 域及离线管线均已覆盖单元测试，活动引文域（`--zotero-live` 与 `Zotero → Refresh`）当前主要在 **macOS Word + Zotero + Better BibTeX** 环境下实测验证（Linux 支持无头离线排版与结构自检）。
+> **Early Preview (`v0.4.0`)**：本项目由真实中文/双语学术论文工作流驱动；核心格式契约、公式/图表 `SEQ`/`REF` 域、`.bib` 四方对账及离线管线均已覆盖单元测试，活动引文域（`--zotero-live` 与 `Zotero → Refresh`）当前主要在 **macOS Word + Zotero + Better BibTeX** 环境下实测验证（Linux 支持无头离线排版与结构自检）。
 
 - **统一由 `uv` 管理，零第三方 Python 依赖**：本项目统一使用 **`uv`** 运行（`uv run bp ...` / `uv run butterpaper ...`，或通过 `uv tool install --editable .` 全局安装后在任意目录直接执行 `bp ...`），无需裸调 `python3`。仅需 `uv` + `pandoc` 即可离线完成基础学术排版。
-- **Obsidian 分章论文工作台**：支持 `bp init` 生成分章文件夹、`bp_chapters` 自动合并多章、Obsidian 正文直插图（`![[fig1.png]]`）/三线表自动转为 Word `SEQ`/`REF` 交叉引用、以及 `bp matrix check` 三方核验文献规划表。
+- **Obsidian 分章论文工作台**：支持 `bp init` 生成分章文件夹、`bp_chapters` 自动合并多章、Obsidian 正文直插图（`![[fig1.png]]`）/三线表（含表下 `注：/Note:` 表注）与整数 `\tag{N}` 公式自动转为 Word `SEQ`/`REF` 交叉引用、以及 `bp matrix check` 四方核验（`00-文献规划表.md ↔ references.bib ↔ 正文 [@citekey] ↔ 可选 Zotero`）。
 - **真 Zotero 活动引文域**：支持 Markdown `[@citekey]` 审核、数字引用迁移、`--zotero-live`（Zotero Local API + SHA256 校验的 Better BibTeX `zotero.lua` + 可选 `citeproc.js` 可见缓存）、以及 `--zotero-restore` 离线活动域还原。生成的 DOCX 可在 Mac Word 中直接由 Zotero 官方插件编辑（`Add/Edit Citation`）和刷新（`Refresh`）。
 
 ## 安装与运行（统一使用 `uv`）

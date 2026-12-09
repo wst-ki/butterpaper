@@ -13,16 +13,21 @@ from butterpaper.docx_xml import (
     W,
     bookmark_element,
     field_runs,
-    iter_plain_runs,
     paragraph_text,
     register_namespaces,
+    replace_plain_matches_in_paragraph,
     rewrite_package,
     run_with_text,
+    set_paragraph_property,
 )
 
 TABLE_ANCHOR_RE = re.compile(
     r"^(?P<lead>[ \t]*(?:Table)?:[ \t]*)\[table:(?P<num>[1-9]\d*)\][ \t]*$",
     re.M,
+)
+TABLE_NOTE_RE = re.compile(
+    r"^(?:注\s*[：:]|说明\s*[：:]|资料来源\s*[：:]|数据来源\s*[：:]|notes?\s*:|sources?\s*:)",
+    re.I,
 )
 
 
@@ -125,37 +130,6 @@ def prepare_table_anchors_in_markdown(markdown: str, tables: list[dict[str, obje
     if missing:
         raise ValueError(f"Table manifest entry/entries lack [table:N] anchor(s) in Markdown: {missing}")
     return transformed, True
-
-
-def _replace_token_run(
-    paragraph: ET.Element,
-    run: ET.Element,
-    token: str,
-    replacement: list[ET.Element],
-) -> bool:
-    texts = run.findall(f"{W}t")
-    if len(texts) != 1 or any(child.tag not in (f"{W}rPr", f"{W}t") for child in run):
-        raise ValueError("A table reference spans formatted or non-text Word runs.")
-    text_node = texts[0]
-    current = text_node.text or ""
-    start = current.find(token)
-    if start < 0:
-        return False
-    parent = next((candidate for candidate in paragraph.iter() if run in list(candidate)), None)
-    if parent is None:
-        raise ValueError("Could not locate a paragraph parent for a table reference.")
-    run_properties = run.find(f"{W}rPr")
-    index = list(parent).index(run)
-    additions: list[ET.Element] = []
-    if current[:start]:
-        additions.append(run_with_text(current[:start], run_properties))
-    additions.extend(replacement)
-    if current[start + len(token):]:
-        additions.append(run_with_text(current[start + len(token):], run_properties))
-    parent.remove(run)
-    for offset, node in enumerate(additions):
-        parent.insert(index + offset, node)
-    return True
 
 
 def _make_table_caption_paragraph() -> ET.Element:
@@ -312,41 +286,30 @@ def add_table_fields(
             caption_paragraphs_set.add(english_caption)
 
     # Replace prose table references while preserving prefixes and skipping existing fields/captions
+    def _find_next_table_match(combined: str):
+        candidates: list[tuple[int, int, re.Match[str]]] = []
+        for table_meta in tables:
+            match = table_reference_pattern(table_meta).search(combined)
+            if match:
+                candidates.append((match.start(), int(table_meta["number"]), match))
+        if not candidates:
+            return None
+        _, number, match = min(candidates, key=lambda item: item[0])
+        prefix_text = match.group("prefix") + match.group("space")
+
+        def _build(first_rpr: ET.Element | None, _last_rpr: ET.Element | None) -> list[ET.Element]:
+            reference_hits[number] += 1
+            return [
+                run_with_text(prefix_text, first_rpr),
+                *field_runs(f"REF _BPTable{number} \\h \\* MERGEFORMAT", str(number), first_rpr),
+            ]
+
+        return match.start(), match.end(), _build
+
     for paragraph in list(root.iter(f"{W}p")):
         if paragraph in caption_paragraphs_set:
             continue
-        while True:
-            replaced = False
-            for run in list(iter_plain_runs(paragraph)):
-                nodes = run.findall(f"{W}t")
-                if len(nodes) != 1:
-                    combined = "".join(node.text or "" for node in nodes)
-                    if any(table_reference_pattern(t).search(combined) for t in tables):
-                        raise ValueError("A table reference is split across Word text nodes.")
-                    continue
-                text = nodes[0].text or ""
-                candidates: list[tuple[int, int, re.Match[str]]] = []
-                for table_meta in tables:
-                    match = table_reference_pattern(table_meta).search(text)
-                    if match:
-                        candidates.append((match.start(), int(table_meta["number"]), match))
-                if not candidates:
-                    continue
-                _, number, match = min(candidates, key=lambda item: item[0])
-                token = match.group(0)
-                rpr = run.find(f"{W}rPr")
-                prefix_text = match.group("prefix") + match.group("space")
-                replacement = [
-                    run_with_text(prefix_text, rpr),
-                    *field_runs(f"REF _BPTable{number} \\h \\* MERGEFORMAT", str(number), rpr),
-                ]
-                if not _replace_token_run(paragraph, run, token, replacement):
-                    raise ValueError(f"Could not replace table reference {token!r}.")
-                reference_hits[number] += 1
-                replaced = True
-                break
-            if not replaced:
-                break
+        replace_plain_matches_in_paragraph(paragraph, _find_next_table_match)
 
     if require_references:
         missing_references = [number for number, count in reference_hits.items() if count == 0]
@@ -362,3 +325,80 @@ def add_table_fields(
         docx_path,
         {document_name: ET.tostring(root, encoding="utf-8", xml_declaration=True)},
     )
+
+
+def apply_table_notes(docx_path: Path) -> int:
+    """Style up to 2 table-note paragraphs immediately following each content table."""
+    document_name = "word/document.xml"
+    styles_name = "word/styles.xml"
+    with zipfile.ZipFile(docx_path, "r") as source_zip:
+        raw_doc = source_zip.read(document_name)
+        has_table_note_style = False
+        if styles_name in source_zip.namelist():
+            styles_root = ET.fromstring(source_zip.read(styles_name))
+            has_table_note_style = any(
+                st.get(f"{W}type") == "paragraph" and st.get(f"{W}styleId") == "TableNote"
+                for st in styles_root.findall(f"{W}style")
+            )
+
+    register_namespaces(raw_doc)
+    root = ET.fromstring(raw_doc)
+    body = root.find(f"{W}body")
+    if body is None:
+        return 0
+
+    children = list(body)
+    count = 0
+    for idx, child in enumerate(children):
+        if child.tag != f"{W}tbl" or not _is_content_table(child):
+            continue
+        notes: list[ET.Element] = []
+        for offset in (1, 2):
+            if idx + offset >= len(children):
+                break
+            sib = children[idx + offset]
+            if sib.tag != f"{W}p":
+                break
+            if not TABLE_NOTE_RE.match(paragraph_text(sib).strip()):
+                break
+            notes.append(sib)
+
+        for note_idx, note_p in enumerate(notes):
+            ppr = note_p.find(f"{W}pPr")
+            if ppr is None:
+                ppr = ET.Element(f"{W}pPr")
+                note_p.insert(0, ppr)
+            if has_table_note_style:
+                set_paragraph_property(ppr, "pStyle", {f"{W}val": "TableNote"})
+            set_paragraph_property(
+                ppr,
+                "spacing",
+                {
+                    f"{W}before": "40" if note_idx == 0 else "0",
+                    f"{W}after": "20" if note_idx + 1 < len(notes) else "120",
+                    f"{W}line": "276",
+                    f"{W}lineRule": "auto",
+                },
+            )
+            set_paragraph_property(ppr, "ind", {f"{W}left": "0", f"{W}firstLine": "0"})
+            set_paragraph_property(ppr, "jc", {f"{W}val": "left"})
+
+            if not has_table_note_style:
+                for run in note_p.findall(f"{W}r"):
+                    rpr = run.find(f"{W}rPr")
+                    if rpr is None:
+                        rpr = ET.Element(f"{W}rPr")
+                        run.insert(0, rpr)
+                    for tag_name in ("sz", "szCs"):
+                        el = rpr.find(f"{W}{tag_name}")
+                        if el is None:
+                            el = ET.SubElement(rpr, f"{W}{tag_name}")
+                        el.set(f"{W}val", "19")
+            count += 1
+
+    if count > 0:
+        rewrite_package(
+            docx_path,
+            {document_name: ET.tostring(root, encoding="utf-8", xml_declaration=True)},
+        )
+    return count

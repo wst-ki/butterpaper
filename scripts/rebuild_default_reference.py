@@ -172,6 +172,26 @@ def patch_academic_zh_styles(styles_root: ET.Element) -> None:
         )
         _set_rpr(by_id["Bibliography"], sz=21, bold=False, italic=False)
 
+    # TableNote: left-aligned, 9.5 pt, no first-line indent, compact spacing below three-line tables
+    table_note = by_id.get("TableNote")
+    if table_note is None:
+        table_note = ET.SubElement(
+            styles_root,
+            f"{W}style",
+            {f"{W}type": "paragraph", f"{W}customStyle": "1", f"{W}styleId": "TableNote"},
+        )
+        ET.SubElement(table_note, f"{W}name", {f"{W}val": "Table Note"})
+        ET.SubElement(table_note, f"{W}basedOn", {f"{W}val": "Normal"})
+    _set_ppr(
+        table_note,
+        before=40,
+        after=120,
+        line=276,
+        jc="left",
+        ind={"left": "0", "firstLine": "0"},
+    )
+    _set_rpr(table_note, sz=19, bold=False, italic=False)
+
 
 def rebuild_reference_docx(source: Path, target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)

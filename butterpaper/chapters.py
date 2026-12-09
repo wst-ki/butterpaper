@@ -22,7 +22,12 @@ def split_frontmatter(markdown: str) -> tuple[str, str]:
     return "", markdown
 
 
-def resolve_obsidian_attachment(raw_target: str, chapter_dir: Path, project_root: Path) -> Path:
+def resolve_obsidian_attachment(
+    raw_target: str,
+    chapter_dir: Path,
+    project_root: Path,
+    extra_asset_dirs: list[Path] | None = None,
+) -> Path:
     """Resolve an Obsidian image path or short filename unambiguously."""
     cleaned = raw_target.strip().strip("<>").strip()
     candidate = Path(cleaned).expanduser()
@@ -31,7 +36,7 @@ def resolve_obsidian_attachment(raw_target: str, chapter_dir: Path, project_root
             return candidate.resolve()
         raise ValueError(f"Image file does not exist: {candidate}")
 
-    # Direct relative checks first: chapter dir, project root, common asset subdirs
+    # Direct relative checks first: chapter dir, project root, common asset subdirs, then bp_asset_dirs
     direct_candidates = [
         chapter_dir / candidate,
         project_root / candidate,
@@ -39,12 +44,13 @@ def resolve_obsidian_attachment(raw_target: str, chapter_dir: Path, project_root
         project_root / "assets" / candidate,
         project_root / "figures" / candidate,
         project_root / "images" / candidate,
+        *[asset_dir / candidate for asset_dir in (extra_asset_dirs or ())],
     ]
     for path in direct_candidates:
         if path.is_file():
             return path.resolve()
 
-    # Obsidian short filename fallback inside project_root (must be unique)
+    # Obsidian short filename fallback inside project_root, then configured extra_asset_dirs
     if len(candidate.parts) == 1:
         hits = sorted(
             {
@@ -53,6 +59,16 @@ def resolve_obsidian_attachment(raw_target: str, chapter_dir: Path, project_root
                 if p.is_file() and ".git" not in p.parts
             }
         )
+        if not hits and extra_asset_dirs:
+            hits = sorted(
+                {
+                    p.resolve()
+                    for asset_dir in extra_asset_dirs
+                    if asset_dir.is_dir()
+                    for p in asset_dir.rglob(candidate.name)
+                    if p.is_file() and ".git" not in p.parts
+                }
+            )
         if len(hits) == 1:
             return hits[0]
         if len(hits) > 1:
@@ -66,7 +82,12 @@ def resolve_obsidian_attachment(raw_target: str, chapter_dir: Path, project_root
     )
 
 
-def _rewrite_chapter_image_paths(body: str, chapter_dir: Path, project_root: Path) -> str:
+def _rewrite_chapter_image_paths(
+    body: str,
+    chapter_dir: Path,
+    project_root: Path,
+    extra_asset_dirs: list[Path] | None = None,
+) -> str:
     """Resolve relative standard image links inside a chapter so Pandoc finds them from project_root."""
     if chapter_dir.resolve() == project_root.resolve():
         return body
@@ -102,7 +123,7 @@ def _rewrite_chapter_image_paths(body: str, chapter_dir: Path, project_root: Pat
         def _repl_wiki(match: re.Match[str]) -> str:
             target = match.group(1).strip()
             suffix = match.group(2) or ""
-            resolved = resolve_obsidian_attachment(target, chapter_dir, project_root)
+            resolved = resolve_obsidian_attachment(target, chapter_dir, project_root, extra_asset_dirs)
             return f"![[{resolved.as_posix()}{suffix}]]"
 
         line = STD_IMG_RE.sub(_repl_std, line)
@@ -115,6 +136,7 @@ def assemble_chapters(
     master_path: Path,
     master_markdown: str,
     chapter_paths: list[Path],
+    extra_asset_dirs: list[Path] | None = None,
 ) -> tuple[str, list[dict[str, object]]]:
     """Assemble master YAML front matter + optional master body + ordered chapter files.
 
@@ -142,7 +164,9 @@ def assemble_chapters(
 
         raw = resolved.read_text(encoding="utf-8")
         _, body = split_frontmatter(raw)
-        rewritten = _rewrite_chapter_image_paths(body, resolved.parent, project_root).strip()
+        rewritten = _rewrite_chapter_image_paths(
+            body, resolved.parent, project_root, extra_asset_dirs
+        ).strip()
         try:
             label = resolved.relative_to(project_root).as_posix()
         except ValueError:

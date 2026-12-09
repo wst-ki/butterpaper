@@ -74,6 +74,37 @@ class FrontMatterTests(unittest.TestCase):
     def test_markdown_without_frontmatter_returns_empty_config(self):
         self.assertEqual(frontmatter.load_butterpaper_config("# Just a heading\n"), {})
 
+    def test_bibliography_csl_and_asset_dirs_normalization(self):
+        md = (
+            "---\n"
+            "bp_bibliography: refs/main.bib\n"
+            "bp_csl: builtin\n"
+            "bp_asset_dirs:\n"
+            "  - assets\n"
+            "  - ../shared-figures\n"
+            "---\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "paper"
+            root.mkdir()
+            cfg = frontmatter.load_butterpaper_config(md, root)
+            self.assertEqual(cfg["bibliography"], [(root / "refs/main.bib").resolve()])
+            self.assertEqual(cfg["csl"], profiles.DEFAULT_CSL_PATH.resolve())
+            self.assertEqual(
+                cfg["asset_dirs"],
+                [(root / "assets").resolve(), (root / "../shared-figures").resolve()],
+            )
+
+        md_multi = "---\nbp_bibliography: [a.bib, b.bib]\nbp_csl: custom.csl\n---\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg2 = frontmatter.load_butterpaper_config(md_multi, root)
+            self.assertEqual(cfg2["bibliography"], [(root / "a.bib").resolve(), (root / "b.bib").resolve()])
+            self.assertEqual(cfg2["csl"], (root / "custom.csl").resolve())
+
+        with self.assertRaises(ValueError):
+            frontmatter.load_butterpaper_config("---\nbp_bibliography: []\n---\n")
+
 
 if __name__ == "__main__":
     unittest.main()

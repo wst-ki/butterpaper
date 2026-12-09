@@ -108,6 +108,7 @@ def extract_inline_figures(
     source_dir: Path,
     text_width_mm: float,
     reserved_numbers: set[int] | None = None,
+    extra_asset_dirs: list[Path] | None = None,
 ) -> tuple[str, list[dict[str, object]]]:
     """Convert inline Obsidian/Markdown numbered figures into DOCX_FIGURE_CAPTION_N markers.
 
@@ -167,7 +168,9 @@ def extract_inline_figures(
                     cap_info = candidate
                     consumed_until = probe
 
-        resolved_path = resolve_obsidian_attachment(target_clean, source_dir, source_dir)
+        resolved_path = resolve_obsidian_attachment(
+            target_clean, source_dir, source_dir, extra_asset_dirs
+        )
 
         if cap_info is None:
             # Unnumbered image: convert Obsidian wikilink to standard Markdown so Pandoc embeds it.

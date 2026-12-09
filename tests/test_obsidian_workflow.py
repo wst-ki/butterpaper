@@ -10,7 +10,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from butterpaper import chapters, cli, inline_assets, literature_matrix, scaffold, zotero_bridge
+from butterpaper import bibtex, chapters, cli, inline_assets, literature_matrix, scaffold, zotero_bridge
 from butterpaper.docx_xml import find_pandoc
 
 TINY_PNG = base64.b64decode(
@@ -244,7 +244,8 @@ class LiteratureMatrixTests(unittest.TestCase):
             self.assertEqual(report["table_bookmarks"], ["_BPTable1"])
             self.assertEqual(report["equation_tables"], 1)
             self.assertEqual(report["content_tables"], 1)
-            self.assertEqual(report["seq_fields"], 2)
+            self.assertEqual(report["seq_fields"], 3)  # figure + table + equation
+            self.assertEqual(report["equation_bookmarks"], ["_BPEquation1"])
             # 图1 + Fig. 1 + English fig caption + 表1 + Table 1 + English tbl caption = 6 REF fields!
             self.assertEqual(report["ref_fields"], 6)
 
@@ -260,6 +261,111 @@ class LiteratureMatrixTests(unittest.TestCase):
             self.assertEqual(rc_mat, 0)
             mat_json = json.loads(buf.getvalue())
             self.assertEqual(mat_json["scanned_files"], ["01-引言.md", "02-结果.md"])
+
+    def test_bibtex_parser_and_four_way_matrix_check(self):
+        bib_text = (
+            "@comment{ignored @fake{notakey,}}\n"
+            "@string{J = \"Journal of Tests\"}\n"
+            "@preamble{\"header\"}\n"
+            "@article{alpha2024,\n"
+            "  author = {Alpha},\n"
+            "  abstract = {Contact user@example.com or see @notanentry{x}},\n"
+            "  email = \"a@b.com\"\n"
+            "}\n"
+            "@book(beta2025,\n"
+            "  title = {Beta}\n"
+            ")\n"
+        )
+        parsed = bibtex.parse_bibtex_keys(bib_text)
+        self.assertEqual(parsed["keys"], ["alpha2024", "beta2025"])
+        self.assertEqual(parsed["duplicate_keys"], [])
+        self.assertEqual(parsed["case_conflicts"], [])
+
+        dup = bibtex.parse_bibtex_keys(
+            "@article{k1, title={A}}\n@article{k1, title={B}}\n@article{K1, title={C}}\n"
+        )
+        self.assertEqual(len(dup["duplicate_keys"]), 1)
+        self.assertEqual(len(dup["case_conflicts"]), 1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "paper"
+            root.mkdir()
+            (root / "00-文献规划表.md").write_text(
+                "| citekey | 落位 |\n| --- | --- |\n| `@alpha2024` | 01 |\n",
+                encoding="utf-8",
+            )
+            (root / "references.bib").write_text(
+                "@article{alpha2024, title={A}}\n@article{extra2023, title={Unused}}\n",
+                encoding="utf-8",
+            )
+            (root / "00-总控.md").write_text(
+                "---\ntitle: Test\nbp_bibliography: references.bib\n---\n正文 [@alpha2024]。\n",
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli.main(["matrix", "check", str(root / "00-总控.md"), "--strict"])
+            self.assertEqual(rc, 0)
+            rep = json.loads(buf.getvalue())
+            self.assertEqual(rep["bibliography"]["summary"]["bib_total"], 2)
+            self.assertEqual(rep["bibliography"]["summary"]["bib_unused_in_matrix"], 1)
+            self.assertEqual(rep["bibliography"]["summary"]["planned_missing_in_bib"], 0)
+
+            # Missing citekey in .bib must fail --strict
+            (root / "references.bib").write_text("@article{other2024, title={O}}\n", encoding="utf-8")
+            with redirect_stdout(io.StringIO()):
+                rc_fail = cli.main(["matrix", "check", str(root / "00-总控.md"), "--strict"])
+            self.assertEqual(rc_fail, 1)
+
+    @unittest.skipUnless(find_pandoc(), "pandoc not installed on this host")
+    def test_bp_bibliography_offline_build_asset_dirs_and_minimal_example(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "obsidian-paper"
+            shared_assets = Path(tmp) / "vault-attachments"
+            root.mkdir()
+            shared_assets.mkdir()
+            (shared_assets / "ext-fig.png").write_bytes(TINY_PNG)
+            (root / "refs.bib").write_text(
+                "@article{demo2024,\n  author={Zhang, San},\n  title={Demo Paper},\n  journal={Tests},\n  year={2024}\n}\n",
+                encoding="utf-8",
+            )
+            (root / "00-总控.md").write_text(
+                "---\n"
+                "title: 离线bib与附件目录测试\n"
+                "bp_mode: live\n"
+                "bp_bibliography: refs.bib\n"
+                "bp_asset_dirs:\n"
+                "  - ../vault-attachments\n"
+                "bp_output: out/test.docx\n"
+                "bp_force: true\n"
+                "---\n\n"
+                "# 1 引言\n\n"
+                "引用[@demo2024]，如图1所示。\n\n"
+                "![[ext-fig.png|100mm]]\n"
+                "图1 外部附件目录图片\n",
+                encoding="utf-8",
+            )
+            rc = cli.main(["build", str(root / "00-总控.md"), "--plain"])
+            self.assertEqual(rc, 0)
+            out_docx = root / "out" / "test.docx"
+            self.assertTrue(out_docx.is_file())
+            info = zotero_bridge.inspect_docx(out_docx)
+            self.assertEqual(info["figure_bookmarks"], ["_BPFigure1"])
+
+            # Verify bundled examples/minimal-paper end-to-end
+            example_master = Path(__file__).resolve().parent.parent / "examples" / "minimal-paper" / "00-总控.md"
+            demo_out = Path(tmp) / "minimal-demo.docx"
+            rc_mat = cli.main(["matrix", "check", str(example_master), "--strict"])
+            self.assertEqual(rc_mat, 0)
+            rc_ex = cli.main(["build", str(example_master), "--output", str(demo_out)])
+            self.assertEqual(rc_ex, 0)
+            ex_info = zotero_bridge.inspect_docx(demo_out)
+            self.assertEqual(ex_info["figure_bookmarks"], ["_BPFigure1"])
+            self.assertEqual(ex_info["table_bookmarks"], ["_BPTable1"])
+            self.assertEqual(ex_info["equation_bookmarks"], ["_BPEquation1"])
+            self.assertEqual(ex_info["seq_fields"], 3)
+            self.assertEqual(ex_info["table_notes"], 2)
+            self.assertGreaterEqual(ex_info["ref_fields"], 8)
 
 
 if __name__ == "__main__":
