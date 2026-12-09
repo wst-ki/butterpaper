@@ -18,6 +18,7 @@ from butterpaper.docx_xml import (
     replace_plain_matches_in_paragraph,
     rewrite_package,
     run_with_text,
+    serialize_word_xml,
     set_paragraph_property,
     text_width_twips_from_root,
 )
@@ -232,12 +233,16 @@ def add_table_fields(
         next_id += 1
         used_names.add(bookmark_name)
 
+        label_text = str(table_meta["caption_label"])
+        caption_text = str(table_meta["caption"])
+        lead_text = f"{label_text} " if label_text.isascii() else label_text
+        trail_text = f". {caption_text}" if label_text.isascii() else f" {caption_text}"
         caption_parts: list[ET.Element] = [
-            run_with_text(str(table_meta["caption_label"]), run_properties),
+            run_with_text(lead_text, run_properties),
             bookmark_element(bookmark_name, bookmark_id, True),
             *field_runs(f"SEQ {sequence} \\* ARABIC", str(number), run_properties),
             bookmark_element(bookmark_name, bookmark_id, False),
-            run_with_text(f" {table_meta['caption']}", run_properties),
+            run_with_text(trail_text, run_properties),
         ]
         for offset, part in enumerate(caption_parts):
             parent.insert(insertion_index + offset, part)
@@ -249,7 +254,7 @@ def add_table_fields(
             if tbl_caption.get(f"{W}val") == marker:
                 tbl_caption.set(
                     f"{W}val",
-                    f"{table_meta['caption_label']}{number} {table_meta['caption']}",
+                    f"{lead_text}{number}{trail_text}",
                 )
 
         title_en = table_meta.get("title_en")
@@ -324,7 +329,7 @@ def add_table_fields(
 
     rewrite_package(
         docx_path,
-        {document_name: ET.tostring(root, encoding="utf-8", xml_declaration=True)},
+        {document_name: serialize_word_xml(root)},
     )
 
 
@@ -400,7 +405,7 @@ def apply_table_notes(docx_path: Path) -> int:
     if count > 0:
         rewrite_package(
             docx_path,
-            {document_name: ET.tostring(root, encoding="utf-8", xml_declaration=True)},
+            {document_name: serialize_word_xml(root)},
         )
     return count
 
@@ -464,8 +469,21 @@ def _scale_column_widths(raw_widths: list[int], target_width: int) -> list[int]:
     return scaled
 
 
-def format_content_tables(docx_path: Path) -> int:
+def format_content_tables(
+    docx_path: Path,
+    *,
+    cell_align: str = "center",
+    font_size_half_pt: int | None = 21,
+    style_mode: str = "three_line",
+) -> int:
     """Center top-level content tables at full text width with crisp three-line borders and cell padding."""
+    if style_mode == "none":
+        return 0
+    if style_mode != "three_line":
+        raise ValueError(f"Unsupported table style_mode: {style_mode!r}")
+    if cell_align not in {"center", "preserve", "left"}:
+        raise ValueError(f"Unsupported table cell_align: {cell_align!r}")
+
     document_name = "word/document.xml"
     with zipfile.ZipFile(docx_path, "r") as source_zip:
         raw = source_zip.read(document_name)
@@ -491,6 +509,7 @@ def format_content_tables(docx_path: Path) -> int:
         _set_ordered_element(tbl_pr, _TBL_PR_ORDER, "tblW", {f"{W}w": str(text_width), f"{W}type": "dxa"})
         _set_ordered_element(tbl_pr, _TBL_PR_ORDER, "jc", {f"{W}val": "center"})
         _set_ordered_element(tbl_pr, _TBL_PR_ORDER, "tblInd", {f"{W}w": "0", f"{W}type": "dxa"})
+        _set_ordered_element(tbl_pr, _TBL_PR_ORDER, "tblLayout", {f"{W}type": "fixed"})
 
         borders = _set_ordered_element(tbl_pr, _TBL_PR_ORDER, "tblBorders", {})
         borders.clear()
@@ -579,7 +598,12 @@ def format_content_tables(docx_path: Path) -> int:
                         cell_p.insert(0, ppr)
                     existing_jc = ppr.find(f"{W}jc")
                     existing_jc_val = existing_jc.get(f"{W}val") if existing_jc is not None else None
-                    target_jc = existing_jc_val if existing_jc_val in {"right", "center"} else ("center" if is_header else "left")
+                    if cell_align == "center":
+                        target_jc = "center"
+                    elif cell_align == "preserve":
+                        target_jc = existing_jc_val if existing_jc_val in {"left", "right", "center"} else ("center" if is_header else "left")
+                    else:
+                        target_jc = "center" if is_header else "left"
                     set_paragraph_property(ppr, "jc", {f"{W}val": target_jc})
                     set_paragraph_property(ppr, "ind", {f"{W}left": "0", f"{W}firstLine": "0"})
                     set_paragraph_property(
@@ -592,14 +616,15 @@ def format_content_tables(docx_path: Path) -> int:
                         if rpr is None:
                             rpr = ET.Element(f"{W}rPr")
                             run.insert(0, rpr)
-                        _set_ordered_element(rpr, _R_PR_ORDER, "sz", {f"{W}val": "21"})
-                        _set_ordered_element(rpr, _R_PR_ORDER, "szCs", {f"{W}val": "21"})
+                        if font_size_half_pt is not None:
+                            _set_ordered_element(rpr, _R_PR_ORDER, "sz", {f"{W}val": str(font_size_half_pt)})
+                            _set_ordered_element(rpr, _R_PR_ORDER, "szCs", {f"{W}val": str(font_size_half_pt)})
                         if is_header:
                             _set_ordered_element(rpr, _R_PR_ORDER, "b", {})
                             _set_ordered_element(rpr, _R_PR_ORDER, "bCs", {})
 
     rewrite_package(
         docx_path,
-        {document_name: ET.tostring(root, encoding="utf-8", xml_declaration=True)},
+        {document_name: serialize_word_xml(root)},
     )
     return len(content_tables)

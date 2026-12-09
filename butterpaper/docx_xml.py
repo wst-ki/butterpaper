@@ -16,6 +16,7 @@ CP_NS = "http://schemas.openxmlformats.org/officeDocument/2006/custom-properties
 CT_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
 REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 VT_NS = "http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"
+MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
 XML_NS = "http://www.w3.org/XML/1998/namespace"
 
 W = f"{{{W_NS}}}"
@@ -24,6 +25,7 @@ CP = f"{{{CP_NS}}}"
 CT = f"{{{CT_NS}}}"
 REL = f"{{{REL_NS}}}"
 VT = f"{{{VT_NS}}}"
+MC = f"{{{MC_NS}}}"
 
 TWIPS_PER_INCH = 1440.0
 MM_PER_INCH = 25.4
@@ -34,6 +36,43 @@ def register_namespaces(raw: bytes) -> None:
     for _, (prefix, uri) in ET.iterparse(io.BytesIO(raw), events=("start-ns",)):
         if not re.fullmatch(r"ns\d+", prefix):
             ET.register_namespace(prefix, uri)
+
+
+def serialize_opc_xml(
+    root: ET.Element,
+    default_ns: str,
+    extra_ns: dict[str, str] | None = None,
+) -> bytes:
+    """Serialize OPC XML parts ([Content_Types].xml, .rels, custom.xml, app.xml) with clean default xmlns."""
+    ET.register_namespace("", default_ns)
+    if extra_ns:
+        for prefix, uri in extra_ns.items():
+            ET.register_namespace(prefix, uri)
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def serialize_word_xml(root: ET.Element) -> bytes:
+    """Serialize WordprocessingML XML while pruning undeclared prefixes from mc:Ignorable."""
+    raw = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    ign_attr = f"{MC}Ignorable"
+    if ign_attr not in root.attrib:
+        return raw
+    open_match = re.search(rb"<[^?!][^>]*>", raw)
+    if not open_match:
+        return raw
+    declared = {
+        m.group(1).decode("ascii", errors="ignore")
+        for m in re.finditer(rb"xmlns:([A-Za-z0-9_\-]+)\s*=", open_match.group(0))
+    }
+    orig_tokens = root.attrib[ign_attr].split()
+    kept_tokens = [tok for tok in orig_tokens if tok in declared]
+    if kept_tokens != orig_tokens:
+        if kept_tokens:
+            root.set(ign_attr, " ".join(kept_tokens))
+        else:
+            del root.attrib[ign_attr]
+        raw = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    return raw
 
 
 def rewrite_package(path: Path, updates: dict[str, bytes]) -> None:

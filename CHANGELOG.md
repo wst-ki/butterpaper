@@ -2,6 +2,14 @@
 
 All notable changes to Butterpaper are documented in this file.
 
+## v0.5.0 (2026-12-09)
+
+### Highlights
+- **Generic Word template compiler (`bp template`)**: Added zero-dependency `butterpaper/templates.py` (`bp template inspect` / `bp template adapt`) to inspect `.dotx`/`.docx` publisher templates, convert `.dotx` (`template.main+xml`) cleanly to `.docx` (`document.main+xml`), strip sample bodies and toolbar/personal metadata, inject helper styles (`CaptionedFigure`, `Figure`, `TableNote`, `AbstractTitle`, `Compact`) without disturbing native journal styles, and emit `profile.json` + `starter.md` (with `style_map`, `extra_semantic_styles`, `Affiliation → Correspondence → Abstract → Keywords` ordering, and page geometry).
+- **Profile-driven build pipeline**: Added user-local (`~/.config/butterpaper/profiles/<name>`, overridable via `BUTTERPAPER_PROFILES_DIR`) and project-local (`--profile ./templates/<journal>`) profile resolution in `butterpaper/profiles.py`, wiring `style_map`, `locale`, `first_paragraph_indent`, `bibliography_heading`, `table` alignment/mode, typography fonts, and ASCII caption spacing (`Figure 1. ...` / `Table 1. ...`) through `bp build`. Also prevents duplicate `# References` / `# 参考文献` headings in `--zotero-live`.
+- **Centered three-line tables**: `format_content_tables()` now sets `tblLayout="fixed"` alongside full text-width `tblW` and `jc="center"`, defaulting all header and body cells to centered horizontal & vertical alignment (`cell_align="center"`).
+- **Strict OOXML & bookmark hardening**: Added `serialize_word_xml()` (pruning undeclared `mc:Ignorable` prefixes such as `w14`/`w15`/`w16se`/`wp14`) and `serialize_opc_xml()` (eliminating synthetic `ns0:`/`ns1:` prefixes and ensuring sequential `docProps/custom.xml` `pid`s), stripped leaked `bp_*`/`bibliography`/`csl` custom properties, and removed unreferenced Pandoc heading bookmarks (`strip_unreferenced_visible_bookmarks()`) so headings render cleanly without stray `[` brackets in Word.
+
 ## v0.4.0 (2026-12-09)
 
 ### Highlights

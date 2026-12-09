@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "butterpaper"
-version = "0.4.0"
+version = "0.5.0"
 description = "Deterministic Markdown-to-DOCX academic publishing pipeline with fixed format profiles and live Zotero fields."
 readme = "README.md"
 license = { file = "LICENSE" }

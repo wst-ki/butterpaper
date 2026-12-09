@@ -58,7 +58,15 @@ YAML 驱动规则：
 | `ImageCaption` | 10 pt | 常规、左对齐、无缩进 | 图注位于图下方 |
 | `Bibliography` | 10.5 pt | 1.25 倍行距、两端对齐、**悬挂缩进 420 twips** | Zotero 活动参考文献表 |
 
-需要自定义期刊格式时，可通过 `--profile <name>` 选择内置皮肤，或用 `--reference-doc <path.docx>` 显式指定外部参考模板。
+需要适配外部期刊 Word 模板（`.dotx` / `.docx`）时，可使用模板编译器自动生成独立的本地格式皮肤目录（包含转换清理后的 `reference.docx`、样式映射 `profile.json` 与写作骨架 `starter.md`）：
+
+```bash
+bp template inspect /path/to/journal.dotx
+bp template adapt /path/to/journal.dotx --out ./templates/ijgis --name ijgis
+bp build paper.md --profile ./templates/ijgis
+```
+
+也支持在 YAML Front Matter 中写 `bp_profile: ./templates/ijgis`（相对当前 `.md` 目录）或安装到用户全局 `~/.config/butterpaper/profiles/<name>` 后按名称引用；仅临时替换参考模板时仍可使用 `--reference-doc <path.docx>`。
 
 ### 2. 居中编号公式（`\tag{N}`）
 

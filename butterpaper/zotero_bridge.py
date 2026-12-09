@@ -18,15 +18,22 @@ from pathlib import Path
 
 from butterpaper.docx_xml import (
     CP,
+    CP_NS,
     CT,
+    CT_NS,
     M,
     REL,
+    REL_NS,
     VT,
+    VT_NS,
     W,
     field_runs,
     find_pandoc,
+    paragraph_text,
     register_namespaces,
     rewrite_package,
+    serialize_opc_xml,
+    serialize_word_xml,
     text_run,
 )
 
@@ -186,8 +193,33 @@ def inspect_docx(path: Path) -> dict:
     }
 
 
-def complete_live_document(path: Path, style: str, bibliography_heading: str = "参考文献") -> None:
+def _matches_bibliography_heading(text: str, expected_heading: str) -> bool:
+    normalized = re.sub(r"^\s*\d+(?:\.\d+)*[.\s、:：]*", "", text).strip().casefold()
+    candidates = {
+        expected_heading.strip().casefold(),
+        "references",
+        "参考文献",
+    }
+    return bool(normalized) and normalized in candidates
+
+
+def complete_live_document(
+    path: Path,
+    style: str,
+    bibliography_heading: str = "参考文献",
+    *,
+    bibliography_placeholder: str | None = None,
+    locale: str = "zh-CN",
+    heading_style: str = "Heading1",
+    bibliography_style: str = "Bibliography",
+) -> None:
     """BBT creates DOCX citation fields; add bibliography field and Word Zotero preferences."""
+    if bibliography_placeholder is None:
+        bibliography_placeholder = (
+            "Run Zotero Refresh in Word to populate the bibliography."
+            if locale.lower().startswith("en")
+            else "请在 Word 中执行 Zotero Refresh，生成参考文献表。"
+        )
     with zipfile.ZipFile(path) as z:
         raw = z.read("word/document.xml")
         register_namespaces(raw)
@@ -204,21 +236,42 @@ def complete_live_document(path: Path, style: str, bibliography_heading: str = "
         raise ValueError("Multiple Zotero bibliography fields.")
     if not bibliography_count:
         body = root.find(W + "body")
-        heading = ET.Element(W + "p")
-        properties_node = ET.SubElement(heading, W + "pPr")
-        ET.SubElement(properties_node, W + "pStyle", {W + "val": "Heading1"})
-        heading.append(text_run(bibliography_heading))
+        index = next((i for i, child in enumerate(body) if child.tag == W + "sectPr"), len(body))
+
+        # Reuse trailing heading if author already placed "# 参考文献" or "# References" at the end
+        reuse_heading = False
+        for prev in reversed(list(body)[:index]):
+            if prev.tag != W + "p":
+                if prev.tag == W + "tbl":
+                    break
+                continue
+            prev_text = paragraph_text(prev).strip()
+            if not prev_text:
+                continue
+            prev_style = _paragraph_style_id(prev)
+            if (prev_style.startswith("Heading") or prev_style == heading_style) and _matches_bibliography_heading(
+                prev_text, bibliography_heading
+            ):
+                reuse_heading = True
+            break
+
+        if not reuse_heading:
+            heading = ET.Element(W + "p")
+            properties_node = ET.SubElement(heading, W + "pPr")
+            ET.SubElement(properties_node, W + "pStyle", {W + "val": heading_style})
+            heading.append(text_run(bibliography_heading))
+            body.insert(index, heading)
+            index += 1
+
         paragraph = ET.Element(W + "p")
         properties_node = ET.SubElement(paragraph, W + "pPr")
-        ET.SubElement(properties_node, W + "pStyle", {W + "val": "Bibliography"})
+        ET.SubElement(properties_node, W + "pStyle", {W + "val": bibliography_style})
         code = 'ADDIN ZOTERO_BIBL {"uncited":[],"omitted":[],"custom":[]} CSL_BIBLIOGRAPHY'
-        paragraph.extend(field_runs(code, "请在 Word 中执行 Zotero Refresh，生成参考文献表。", None))
-        index = next((i for i, child in enumerate(body) if child.tag == W + "sectPr"), len(body))
-        body.insert(index, heading)
-        body.insert(index + 1, paragraph)
+        paragraph.extend(field_runs(code, bibliography_placeholder, None))
+        body.insert(index, paragraph)
         rewrite_package(
             path,
-            {"word/document.xml": ET.tostring(root, encoding="utf-8", xml_declaration=True)},
+            {"word/document.xml": serialize_word_xml(root)},
         )
     if not has_preferences:
         data = ET.Element("data", {"data-version": "3", "zotero-version": "10.0"})
@@ -232,7 +285,7 @@ def complete_live_document(path: Path, style: str, bibliography_heading: str = "
             data,
             "style",
             id=style_id,
-            locale="zh-CN",
+            locale=locale,
             hasBibliography="1",
             bibliographyStyleHasBeenSet="0",
         )
@@ -315,7 +368,7 @@ def archive_docx(source: Path, target: Path, uri_keys: dict[str, str] | None = N
         temporary_docx.write_bytes(source.read_bytes())
         rewrite_package(
             temporary_docx,
-            {"word/document.xml": ET.tostring(root, encoding="utf-8", xml_declaration=True)},
+            {"word/document.xml": serialize_word_xml(root)},
         )
         result = subprocess.run(
             [pandoc, str(temporary_docx), "--from=docx", "--to=markdown", "--wrap=none"],
@@ -401,21 +454,20 @@ def restore_fields(docx: Path, archive: dict) -> None:
         parent.remove(run)
         for offset, node in enumerate(additions):
             parent.insert(index + offset, node)
-    updates = {"word/document.xml": ET.tostring(root, encoding="utf-8", xml_declaration=True)}
+    updates = {"word/document.xml": serialize_word_xml(root)}
     if archive["custom_properties"]:
         properties = ET.fromstring(existing_custom) if existing_custom else ET.Element(CP + "Properties")
         for old in list(properties):
             if old.get("name", "").startswith("ZOTERO_PREF_"):
                 properties.remove(old)
-        pid = max([int(p.get("pid", "1")) for p in properties] + [1])
         for serialized in archive["custom_properties"]:
             prop = ET.fromstring(serialized)
             if prop.tag != CP + "property" or not prop.get("name", "").startswith("ZOTERO_PREF_"):
                 raise ValueError("Only Zotero document preferences may be restored.")
-            pid += 1
-            prop.set("pid", str(pid))
             properties.append(prop)
-        updates["docProps/custom.xml"] = ET.tostring(properties, encoding="utf-8", xml_declaration=True)
+        for idx, prop in enumerate(properties, start=2):
+            prop.set("pid", str(idx))
+        updates["docProps/custom.xml"] = serialize_opc_xml(properties, CP_NS, {"vt": VT_NS})
         types, rels = ET.fromstring(types_raw), ET.fromstring(rels_raw)
         if not any(p.get("PartName") == "/docProps/custom.xml" for p in types):
             ET.SubElement(
@@ -439,8 +491,8 @@ def restore_fields(docx: Path, archive: dict) -> None:
             )
         updates.update(
             {
-                "[Content_Types].xml": ET.tostring(types, encoding="utf-8", xml_declaration=True),
-                "_rels/.rels": ET.tostring(rels, encoding="utf-8", xml_declaration=True),
+                "[Content_Types].xml": serialize_opc_xml(types, CT_NS),
+                "_rels/.rels": serialize_opc_xml(rels, REL_NS),
             }
         )
     rewrite_package(docx, updates)

@@ -16,7 +16,10 @@ from pathlib import Path
 
 from butterpaper.chapters import assemble_chapters
 from butterpaper.docx_xml import (
+    CP,
+    CP_NS,
     M,
+    VT_NS,
     W,
     bookmark_element,
     docx_text_width_mm,
@@ -27,6 +30,8 @@ from butterpaper.docx_xml import (
     replace_plain_matches_in_paragraph,
     rewrite_package,
     run_with_text,
+    serialize_opc_xml,
+    serialize_word_xml,
     set_paragraph_property,
     text_width_twips_from_root,
 )
@@ -112,15 +117,19 @@ def _equation_paragraph(source: ET.Element, alignment: str) -> ET.Element:
     return paragraph
 
 
-def _equation_number_rpr() -> ET.Element:
+def _equation_number_rpr(
+    latin_font: str = "Times New Roman",
+    east_asia_font: str = "宋体",
+    size_half_pt: int = 24,
+) -> ET.Element:
     rpr = ET.Element(f"{W}rPr")
     rfonts = ET.SubElement(rpr, f"{W}rFonts")
-    rfonts.set(f"{W}ascii", "Times New Roman")
-    rfonts.set(f"{W}hAnsi", "Times New Roman")
-    rfonts.set(f"{W}eastAsia", "宋体")
-    rfonts.set(f"{W}cs", "Times New Roman")
-    ET.SubElement(rpr, f"{W}sz", {f"{W}val": "24"})
-    ET.SubElement(rpr, f"{W}szCs", {f"{W}val": "24"})
+    rfonts.set(f"{W}ascii", latin_font)
+    rfonts.set(f"{W}hAnsi", latin_font)
+    rfonts.set(f"{W}eastAsia", east_asia_font)
+    rfonts.set(f"{W}cs", latin_font)
+    ET.SubElement(rpr, f"{W}sz", {f"{W}val": str(size_half_pt)})
+    ET.SubElement(rpr, f"{W}szCs", {f"{W}val": str(size_half_pt)})
     return rpr
 
 
@@ -134,6 +143,8 @@ def _numbered_equation_table(
     bookmark_id: int | None = None,
     seq_number: int | None = None,
     sequence: str = "Equation",
+    latin_font: str = "Times New Roman",
+    east_asia_font: str = "宋体",
 ) -> ET.Element:
     center_width = text_width - 2 * label_width
     if center_width <= 0:
@@ -187,7 +198,7 @@ def _numbered_equation_table(
             for child in list(number_paragraph):
                 if child.tag != f"{W}pPr":
                     number_paragraph.remove(child)
-            num_rpr = _equation_number_rpr()
+            num_rpr = _equation_number_rpr(latin_font=latin_font, east_asia_font=east_asia_font)
             if bookmark_name and bookmark_id is not None and seq_number is not None:
                 for part in (
                     run_with_text("(", num_rpr),
@@ -231,7 +242,7 @@ def align_first_paragraph_indent(docx_path: Path) -> None:
     styles = ET.fromstring(raw)
     if not align_first_paragraph_style(styles):
         return
-    patched = ET.tostring(styles, encoding="utf-8", xml_declaration=True)
+    patched = serialize_word_xml(styles)
     rewrite_package(docx_path, {member: patched})
 
 
@@ -247,6 +258,8 @@ def restore_equation_tags(
     labels: list[str | None],
     *,
     auto_refs: bool = True,
+    latin_font: str = "Times New Roman",
+    east_asia_font: str = "宋体",
 ) -> None:
     """Restore equation labels omitted by Pandoc's DOCX writer and add SEQ/REF fields for integer tags."""
     if not any(labels):
@@ -310,9 +323,18 @@ def restore_equation_tags(
                 bookmark_name=bookmark_name,
                 bookmark_id=bookmark_id,
                 seq_number=seq_num,
+                latin_font=latin_font,
+                east_asia_font=east_asia_font,
             )
         else:
-            table = _numbered_equation_table(paragraph, label, text_width, label_width)
+            table = _numbered_equation_table(
+                paragraph,
+                label,
+                text_width,
+                label_width,
+                latin_font=latin_font,
+                east_asia_font=east_asia_font,
+            )
         parent.remove(paragraph)
         parent.insert(index, table)
 
@@ -358,7 +380,7 @@ def restore_equation_tags(
                 continue
             replace_plain_matches_in_paragraph(paragraph, _find_next_equation_match)
 
-    patched_xml = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    patched_xml = serialize_word_xml(root)
     rewrite_package(docx_path, {document_name: patched_xml})
 
 
@@ -578,12 +600,16 @@ def add_figure_fields(
         bookmark_id = next_id
         next_id += 1
         used_names.add(bookmark_name)
+        fig_label = str(figure["caption_label"])
+        fig_caption = str(figure["caption"])
+        fig_lead = f"{fig_label} " if fig_label.isascii() else fig_label
+        fig_trail = f". {fig_caption}" if fig_label.isascii() else f" {fig_caption}"
         caption_parts: list[ET.Element] = [
-            run_with_text(str(figure["caption_label"]), run_properties),
+            run_with_text(fig_lead, run_properties),
             bookmark_element(bookmark_name, bookmark_id, True),
             *field_runs(f"SEQ {sequence} \\* ARABIC", str(number), run_properties),
             bookmark_element(bookmark_name, bookmark_id, False),
-            run_with_text(f" {figure['caption']}", run_properties),
+            run_with_text(fig_trail, run_properties),
         ]
         for offset, part in enumerate(caption_parts):
             parent.insert(insertion_index + offset, part)
@@ -673,7 +699,7 @@ def add_figure_fields(
 
     rewrite_package(
         docx_path,
-        {document_name: ET.tostring(root, encoding="utf-8", xml_declaration=True)},
+        {document_name: serialize_word_xml(root)},
     )
 
 
@@ -819,9 +845,130 @@ def _normalize_bibliography_tabs(docx_path: Path) -> int:
     if converted > 0:
         rewrite_package(
             docx_path,
-            {document_name: ET.tostring(root, encoding="utf-8", xml_declaration=True)},
+            {document_name: serialize_word_xml(root)},
         )
     return converted
+
+
+def apply_profile_style_map(docx_path: Path, style_map: dict[str, str]) -> int:
+    """Remap Pandoc paragraph styleIds in word/document.xml to native template styleIds."""
+    if not style_map:
+        return 0
+    with zipfile.ZipFile(docx_path, "r") as source_zip:
+        doc_raw = source_zip.read("word/document.xml")
+        styles_raw = source_zip.read("word/styles.xml")
+    register_namespaces(doc_raw)
+    root = ET.fromstring(doc_raw)
+    styles_root = ET.fromstring(styles_raw)
+    valid_para_styles = {
+        st.get(f"{W}styleId")
+        for st in styles_root.findall(f"{W}style")
+        if st.get(f"{W}type") == "paragraph" and st.get(f"{W}styleId")
+    }
+    remapped = 0
+    for paragraph in root.iter(f"{W}p"):
+        ppr = paragraph.find(f"{W}pPr")
+        ps = ppr.find(f"{W}pStyle") if ppr is not None else None
+        if ps is None:
+            continue
+        old_style = ps.get(f"{W}val") or ""
+        target_style = style_map.get(old_style)
+        if not target_style or target_style == old_style or target_style not in valid_para_styles:
+            continue
+        ps.set(f"{W}val", target_style)
+        if old_style == "TableCaption":
+            set_paragraph_property(ppr, "keepNext", {})
+        remapped += 1
+    if remapped > 0:
+        rewrite_package(
+            docx_path,
+            {"word/document.xml": serialize_word_xml(root)},
+        )
+    return remapped
+
+
+_BOOKMARK_FIELD_REF_RE = re.compile(
+    r'(?:\bREF|\bPAGEREF|\bNOTEREF|\bHYPERLINK\s+\\l)\s+"?([A-Za-z0-9_.\-]+)"?'
+)
+
+
+def strip_unreferenced_visible_bookmarks(docx_path: Path) -> int:
+    """Remove unreferenced Pandoc heading bookmarks (not starting with '_') that render as stray '[' in Word."""
+    document_name = "word/document.xml"
+    with zipfile.ZipFile(docx_path, "r") as source_zip:
+        raw = source_zip.read(document_name)
+    register_namespaces(raw)
+    root = ET.fromstring(raw)
+
+    referenced: set[str] = set()
+    for hl in root.iter(f"{W}hyperlink"):
+        anchor = hl.get(f"{W}anchor")
+        if anchor:
+            referenced.add(anchor)
+    for instr in root.iter(f"{W}instrText"):
+        if instr.text:
+            referenced.update(_BOOKMARK_FIELD_REF_RE.findall(instr.text))
+    for fld in root.iter(f"{W}fldSimple"):
+        instr = fld.get(f"{W}instr")
+        if instr:
+            referenced.update(_BOOKMARK_FIELD_REF_RE.findall(instr))
+
+    remove_ids: set[str] = set()
+    for bm in root.iter(f"{W}bookmarkStart"):
+        name = bm.get(f"{W}name", "")
+        bm_id = bm.get(f"{W}id")
+        if bm_id is None or name.startswith("_") or name in referenced:
+            continue
+        remove_ids.add(bm_id)
+
+    if not remove_ids:
+        return 0
+
+    for parent in root.iter():
+        for child in list(parent):
+            if child.tag in {f"{W}bookmarkStart", f"{W}bookmarkEnd"} and child.get(f"{W}id") in remove_ids:
+                parent.remove(child)
+
+    rewrite_package(
+        docx_path,
+        {document_name: serialize_word_xml(root)},
+    )
+    return len(remove_ids)
+
+
+def sanitize_custom_properties(docx_path: Path) -> int:
+    """Strip Pandoc-leaked bp_* / bibliography / csl custom properties while keeping ZOTERO_PREF_*."""
+    custom_member = "docProps/custom.xml"
+    with zipfile.ZipFile(docx_path, "r") as source_zip:
+        if custom_member not in source_zip.namelist():
+            return 0
+        raw = source_zip.read(custom_member)
+    register_namespaces(raw)
+    props = ET.fromstring(raw)
+    removed = 0
+    for prop in list(props):
+        name = prop.get("name", "")
+        if name.startswith("ZOTERO_PREF_"):
+            continue
+        if name.startswith("bp_") or name in {"bibliography", "csl"}:
+            props.remove(prop)
+            removed += 1
+
+    needs_renumber = any(
+        prop.get("pid") != str(idx)
+        for idx, prop in enumerate(props, start=2)
+    )
+    for idx, prop in enumerate(props, start=2):
+        prop.set("pid", str(idx))
+
+    raw_text = raw.decode("utf-8", errors="replace")
+    has_synthetic_ns = "ns0:" in raw_text or "ns1:" in raw_text
+    if removed > 0 or needs_renumber or has_synthetic_ns:
+        rewrite_package(
+            docx_path,
+            {custom_member: serialize_opc_xml(props, CP_NS, {"vt": VT_NS})},
+        )
+    return removed
 
 
 def run_build(args: argparse.Namespace) -> int:
@@ -844,11 +991,20 @@ def run_build(args: argparse.Namespace) -> int:
     # Merge priority: explicit CLI args > YAML Front Matter > defaults
     effective_profile = args.profile if args.profile is not None else str(fm.get("profile", DEFAULT_PROFILE))
     effective_ref_doc = args.reference_doc if args.reference_doc is not None else fm.get("reference_doc")
+    active_profile_meta: dict[str, object] = {}
+    active_profile_info: dict[str, object] = {}
     try:
         reference_docx = resolve_reference_docx(
             profile=effective_profile,
             reference_doc=effective_ref_doc if isinstance(effective_ref_doc, Path) else None,
+            base_dir=source.parent,
         )
+        try:
+            active_profile_info = get_profile(effective_profile, base_dir=source.parent)
+            if isinstance(active_profile_info.get("metadata"), dict):
+                active_profile_meta = dict(active_profile_info["metadata"])
+        except ValueError:
+            active_profile_meta = {}
     except ValueError as error:
         print(str(error), file=sys.stderr)
         return 2
@@ -921,7 +1077,7 @@ def run_build(args: argparse.Namespace) -> int:
         fm_csl = fm.get("csl") if isinstance(fm.get("csl"), Path) else None
         csl = cli_csl if cli_csl is not None else fm_csl
         if bibliography and csl is None:
-            profile_csl = get_profile(effective_profile).get("default_csl_path")
+            profile_csl = active_profile_info.get("default_csl_path")
             csl = (
                 Path(profile_csl)
                 if isinstance(profile_csl, Path) and profile_csl.is_file()
@@ -938,11 +1094,44 @@ def run_build(args: argparse.Namespace) -> int:
         else []
     )
 
+    default_zotero_style = str(
+        active_profile_meta.get("default_zotero_style")
+        or active_profile_info.get("default_zotero_style")
+        or "apa"
+    )
     zotero_style = (
         args.zotero_style
         if args.zotero_style is not None
-        else str(fm.get("zotero_style", "apa"))
+        else str(fm.get("zotero_style", default_zotero_style))
     )
+    profile_locale = str(active_profile_meta.get("locale") or "zh-CN")
+    default_indent_policy = (
+        "preserve_template" if profile_locale.lower().startswith("en") else "match_body"
+    )
+    first_para_indent_policy = str(
+        active_profile_meta.get("first_paragraph_indent") or default_indent_policy
+    )
+    bib_heading = str(
+        active_profile_meta.get("bibliography_heading")
+        or ("References" if profile_locale.lower().startswith("en") else "参考文献")
+    )
+    bib_placeholder = active_profile_meta.get("bibliography_placeholder")
+    bib_placeholder_str = str(bib_placeholder) if isinstance(bib_placeholder, str) and bib_placeholder else None
+
+    table_cfg = active_profile_meta.get("table") if isinstance(active_profile_meta.get("table"), dict) else {}
+    table_mode = str(table_cfg.get("mode") or "three_line")
+    table_cell_align = str(table_cfg.get("cell_align") or "center")
+    raw_table_pt = table_cfg.get("font_size_pt", 10.5)
+    table_font_half_pt = int(round(float(raw_table_pt) * 2)) if raw_table_pt is not None else None
+
+    typo_cfg = active_profile_meta.get("typography") if isinstance(active_profile_meta.get("typography"), dict) else {}
+    latin_font = str(typo_cfg.get("latin_font") or "Times New Roman")
+    east_asia_font = str(
+        typo_cfg.get("east_asia_font")
+        or (latin_font if profile_locale.lower().startswith("en") else "宋体")
+    )
+    raw_style_map = active_profile_meta.get("style_map") if isinstance(active_profile_meta.get("style_map"), dict) else {}
+    style_map = {str(k): str(v) for k, v in raw_style_map.items() if k and v}
     raw_filter_arg = (
         args.zotero_filter
         if args.zotero_filter is not None
@@ -1159,7 +1348,13 @@ def run_build(args: argparse.Namespace) -> int:
                     f"Expected {expected_zotero_citations} live Zotero citation fields; "
                     f"found {inspection['citation_fields']}. Check installed CSL style and missing citekeys."
                 )
-            complete_live_document(temporary, zotero_style)
+            complete_live_document(
+                temporary,
+                zotero_style,
+                bibliography_heading=bib_heading,
+                bibliography_placeholder=bib_placeholder_str,
+                locale=profile_locale,
+            )
             inspection = inspect_docx(temporary)
             if inspection["bibliography_fields"] != 1:
                 raise ValueError("The live citation document must have one Zotero bibliography field.")
@@ -1191,15 +1386,31 @@ def run_build(args: argparse.Namespace) -> int:
                 explicit_anchors=table_explicit_anchors,
                 require_references=table_require_refs,
             )
-        format_content_tables(temporary)
+        format_content_tables(
+            temporary,
+            cell_align=table_cell_align,
+            font_size_half_pt=table_font_half_pt,
+            style_mode=table_mode,
+        )
         apply_table_notes(temporary)
-        restore_equation_tags(temporary, labels, auto_refs=effective_auto_refs)
+        restore_equation_tags(
+            temporary,
+            labels,
+            auto_refs=effective_auto_refs,
+            latin_font=latin_font,
+            east_asia_font=east_asia_font,
+        )
         if bibliography and not zotero_live and not zotero_restore:
             _normalize_bibliography_tabs(temporary)
         if archive:
             from butterpaper.zotero_bridge import restore_fields
             restore_fields(temporary, archive)
-        align_first_paragraph_indent(temporary)
+        if first_para_indent_policy == "match_body":
+            align_first_paragraph_indent(temporary)
+        if style_map:
+            apply_profile_style_map(temporary, style_map)
+        strip_unreferenced_visible_bookmarks(temporary)
+        sanitize_custom_properties(temporary)
 
         with zipfile.ZipFile(temporary) as package:
             bad_member = package.testzip()

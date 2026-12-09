@@ -28,5 +28,15 @@
     "Bibliography_indent": "hanging 420 twips"
   },
   "default_zotero_style": "butterpaper-gbt7714-numeric-superscript",
-  "default_csl": "styles/gbt7714-numeric-superscript.csl"
+  "default_csl": "styles/gbt7714-numeric-superscript.csl",
+  "locale": "zh-CN",
+  "first_paragraph_indent": "match_body",
+  "bibliography_heading": "参考文献",
+  "bibliography_placeholder": "请在 Word 中执行 Zotero Refresh，生成参考文献表。",
+  "style_map": {},
+  "table": {
+    "mode": "three_line",
+    "cell_align": "center",
+    "font_size_pt": 10.5
+  }
 }

@@ -17,6 +17,7 @@ from butterpaper.docx_xml import (
     find_node,
     register_namespaces,
     rewrite_package,
+    serialize_word_xml,
 )
 from butterpaper.zotero_bridge import field_records
 
@@ -229,7 +230,7 @@ def populate_cache(
 
     rewrite_package(
         docx,
-        {"word/document.xml": ET.tostring(root, encoding="utf-8", xml_declaration=True)},
+        {"word/document.xml": serialize_word_xml(root)},
     )
     return {
         "citation_groups": len(live),

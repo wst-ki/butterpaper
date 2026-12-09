@@ -394,6 +394,7 @@ class FigureAndTableFieldTests(unittest.TestCase):
             tbl_pr = tbl.find(f"{W}tblPr")
             self.assertEqual(tbl_pr.find(f"{W}tblW").get(f"{W}w"), "8306")
             self.assertEqual(tbl_pr.find(f"{W}jc").get(f"{W}val"), "center")
+            self.assertEqual(tbl_pr.find(f"{W}tblLayout").get(f"{W}type"), "fixed")
             borders = tbl_pr.find(f"{W}tblBorders")
             self.assertEqual(borders.find(f"{W}top").get(f"{W}sz"), "12")
             self.assertEqual(borders.find(f"{W}bottom").get(f"{W}sz"), "12")
@@ -405,8 +406,195 @@ class FigureAndTableFieldTests(unittest.TestCase):
             hdr_rpr = first_cell.find(f"{W}p/{W}r/{W}rPr")
             self.assertIsNotNone(hdr_rpr.find(f"{W}b"))
             self.assertEqual(hdr_rpr.find(f"{W}sz").get(f"{W}val"), "21")
-            # Explicit right alignment preserved on second column
-            self.assertEqual(rows[1].findall(f"{W}tc")[1].find(f"{W}p/{W}pPr/{W}jc").get(f"{W}val"), "right")
+            # Default cell_align="center" centers all header and body cells
+            for tr in rows:
+                for tc in tr.findall(f"{W}tc"):
+                    self.assertEqual(tc.find(f"{W}p/{W}pPr/{W}jc").get(f"{W}val"), "center")
+
+            # Explicit cell_align="preserve" keeps per-column alignment
+            self.assertEqual(tables.format_content_tables(docx, cell_align="preserve"), 1)
+            with zipfile.ZipFile(docx) as z:
+                preserved_root = ET.fromstring(z.read("word/document.xml"))
+            preserved_rows = preserved_root.findall(f"{W}body/{W}tbl/{W}tr")
+            self.assertEqual(preserved_rows[1].findall(f"{W}tc")[1].find(f"{W}p/{W}pPr/{W}jc").get(f"{W}val"), "center")
+
+    def test_sanitize_custom_properties_preserves_zotero_pref(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            docx = Path(tmp) / "custom_props.docx"
+            _make_minimal_docx(docx, "<w:p><w:r><w:t>Hello</w:t></w:r></w:p>")
+            custom_xml = (
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" '
+                'xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">'
+                '<property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="2" name="bp_bibliography"><vt:lpwstr>refs.bib</vt:lpwstr></property>'
+                '<property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="3" name="bibliography"><vt:lpwstr>/abs/path/refs.bib</vt:lpwstr></property>'
+                '<property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="4" name="csl"><vt:lpwstr>/abs/path/style.csl</vt:lpwstr></property>'
+                '<property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="5" name="ZOTERO_PREF_1"><vt:lpwstr>&lt;data/&gt;</vt:lpwstr></property>'
+                "</Properties>"
+            )
+            with zipfile.ZipFile(docx, "a") as z:
+                z.writestr("docProps/custom.xml", custom_xml)
+            self.assertEqual(convert.sanitize_custom_properties(docx), 3)
+            with zipfile.ZipFile(docx) as z:
+                custom_raw = z.read("docProps/custom.xml").decode("utf-8")
+                props = ET.fromstring(custom_raw.encode("utf-8"))
+            self.assertEqual([el.get("name") for el in props], ["ZOTERO_PREF_1"])
+            self.assertEqual([el.get("pid") for el in props], ["2"])
+            self.assertNotIn("ns0:", custom_raw)
+            self.assertIn("xmlns:vt=", custom_raw)
+
+    def test_strip_unreferenced_visible_bookmarks_keeps_referenced_and_hidden(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            docx = Path(tmp) / "bookmarks.docx"
+            _make_minimal_docx(
+                docx,
+                '<w:bookmarkStart w:id="1" w:name="introduction"/>'
+                '<w:p><w:r><w:t>1 Intro</w:t></w:r></w:p>'
+                '<w:bookmarkEnd w:id="1"/>'
+                '<w:bookmarkStart w:id="2" w:name="sec2"/>'
+                '<w:p><w:r><w:t>2 Sec</w:t></w:r></w:p>'
+                '<w:bookmarkEnd w:id="2"/>'
+                '<w:p><w:hyperlink w:anchor="sec2"><w:r><w:t>See 2</w:t></w:r></w:hyperlink></w:p>'
+                '<w:p><w:bookmarkStart w:id="3" w:name="_BPFigure1"/><w:r><w:t>Fig 1</w:t></w:r><w:bookmarkEnd w:id="3"/></w:p>',
+            )
+            self.assertEqual(convert.strip_unreferenced_visible_bookmarks(docx), 1)
+            with zipfile.ZipFile(docx) as z:
+                root = ET.fromstring(z.read("word/document.xml"))
+            names = [el.get(f"{W}name") for el in root.iter(f"{W}bookmarkStart")]
+            self.assertEqual(names, ["sec2", "_BPFigure1"])
+            end_ids = [el.get(f"{W}id") for el in root.iter(f"{W}bookmarkEnd")]
+            self.assertEqual(end_ids, ["2", "3"])
+
+    def test_restore_fields_writes_clean_opc_namespaces_and_sequential_pids(self):
+        from butterpaper import zotero_bridge
+
+        with tempfile.TemporaryDirectory() as tmp:
+            docx = Path(tmp) / "restore_clean.docx"
+            _make_minimal_docx(docx, "<w:p><w:r><w:t>ZOTEROBRIDGEc0001END</w:t></w:r></w:p>")
+            prop_xml = (
+                '<cp:property xmlns:cp="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" '
+                'xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes" '
+                'fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="9" name="ZOTERO_PREF_1">'
+                "<vt:lpwstr>&lt;data/&gt;</vt:lpwstr></cp:property>"
+            )
+            zotero_bridge.restore_fields(
+                docx,
+                {
+                    "fields": [
+                        {
+                            "id": "c0001",
+                            "field_code": 'ADDIN ZOTERO_ITEM CSL_CITATION {"citationID":"c1","citationItems":[{"id":1}]}',
+                            "cached_text": "[1]",
+                        }
+                    ],
+                    "custom_properties": [prop_xml],
+                },
+            )
+            with zipfile.ZipFile(docx) as z:
+                for member in ("[Content_Types].xml", "_rels/.rels", "docProps/custom.xml"):
+                    raw = z.read(member).decode("utf-8")
+                    self.assertNotIn("ns0:", raw, f"Unexpected ns0: in {member}")
+                    self.assertNotIn("ns1:", raw, f"Unexpected ns1: in {member}")
+                props = ET.fromstring(z.read("docProps/custom.xml"))
+                self.assertEqual([p.get("pid") for p in props], ["2"])
+
+    def test_ascii_captions_and_english_live_bibliography_heading_reuse(self):
+        from butterpaper import zotero_bridge
+
+        with tempfile.TemporaryDirectory() as tmp:
+            docx = Path(tmp) / "en_captions.docx"
+            img = Path(tmp) / "pic.png"
+            img.write_bytes(b"PNG")
+            _make_minimal_docx(
+                docx,
+                '<w:p><w:pPr><w:pStyle w:val="ImageCaption"/></w:pPr><w:r><w:t>DOCX_FIGURE_CAPTION_1</w:t></w:r></w:p>'
+                '<w:p><w:pPr><w:pStyle w:val="TableCaption"/></w:pPr><w:r><w:t>DOCX_TABLE_CAPTION_1</w:t></w:r></w:p>'
+                '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
+                '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>References</w:t></w:r></w:p>',
+            )
+            convert.add_figure_fields(
+                docx,
+                [
+                    {
+                        "number": 1,
+                        "image": img,
+                        "caption": "Study area.",
+                        "title_en": None,
+                        "width_mm": 100.0,
+                        "reference_prefixes": ["Fig.", "Figure"],
+                        "caption_label": "Figure",
+                        "english_caption_label": "Fig.",
+                        "sequence": "Figure",
+                    }
+                ],
+                require_references=False,
+            )
+            tables.add_table_fields(
+                docx,
+                [
+                    {
+                        "number": 1,
+                        "caption": "Model metrics.",
+                        "title_en": None,
+                        "reference_prefixes": ["Table", "Tab."],
+                        "caption_label": "Table",
+                        "english_caption_label": "Table",
+                        "sequence": "Table",
+                    }
+                ],
+                explicit_anchors=False,
+                require_references=False,
+            )
+            zotero_bridge.complete_live_document(
+                docx,
+                "chicago-author-date",
+                bibliography_heading="References",
+                locale="en-US",
+            )
+            with zipfile.ZipFile(docx) as z:
+                root = ET.fromstring(z.read("word/document.xml"))
+                custom = ET.fromstring(z.read("docProps/custom.xml"))
+            paras = [paragraph_text(p) for p in root.findall(f"{W}body/{W}p")]
+            self.assertIn("Figure 1. Study area.", paras)
+            self.assertIn("Table 1. Model metrics.", paras)
+            self.assertEqual(sum(1 for t in paras if t == "References"), 1)
+            self.assertIn('locale="en-US"', custom[0][0].text)
+
+    def test_apply_profile_style_map_remaps_and_skips_missing_targets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            docx = Path(tmp) / "style_map.docx"
+            _make_minimal_docx(
+                docx,
+                '<w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>T</w:t></w:r></w:p>'
+                '<w:p><w:pPr><w:pStyle w:val="TableCaption"/></w:pPr><w:r><w:t>Tab 1</w:t></w:r></w:p>'
+                '<w:p><w:pPr><w:pStyle w:val="BodyText"/></w:pPr><w:r><w:t>Body</w:t></w:r></w:p>',
+            )
+            styles_xml = (
+                f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                f'<w:styles xmlns:w="{W[1:-1]}">'
+                f'<w:style w:type="paragraph" w:styleId="Articletitle"><w:name w:val="Article title"/></w:style>'
+                f'<w:style w:type="paragraph" w:styleId="Tabletitle"><w:name w:val="Table title"/></w:style>'
+                f'<w:style w:type="paragraph" w:styleId="BodyText"><w:name w:val="Body Text"/></w:style>'
+                f"</w:styles>"
+            )
+            with zipfile.ZipFile(docx, "a") as z:
+                z.writestr("word/styles.xml", styles_xml)
+            count = convert.apply_profile_style_map(
+                docx,
+                {
+                    "Title": "Articletitle",
+                    "TableCaption": "Tabletitle",
+                    "BodyText": "NonExistentStyle",
+                },
+            )
+            self.assertEqual(count, 2)
+            with zipfile.ZipFile(docx) as z:
+                root = ET.fromstring(z.read("word/document.xml"))
+            ps = root.findall(f"{W}body/{W}p")
+            self.assertEqual(ps[0].find(f"{W}pPr/{W}pStyle").get(f"{W}val"), "Articletitle")
+            self.assertEqual(ps[1].find(f"{W}pPr/{W}pStyle").get(f"{W}val"), "Tabletitle")
+            self.assertIsNotNone(ps[1].find(f"{W}pPr/{W}keepNext"))
+            self.assertEqual(ps[2].find(f"{W}pPr/{W}pStyle").get(f"{W}val"), "BodyText")
 
     def test_normalize_bibliography_tabs_converts_literal_tab_to_word_tab(self):
         with tempfile.TemporaryDirectory() as tmp:
