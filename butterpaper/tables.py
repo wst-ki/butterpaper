@@ -19,6 +19,7 @@ from butterpaper.docx_xml import (
     rewrite_package,
     run_with_text,
     set_paragraph_property,
+    text_width_twips_from_root,
 )
 
 TABLE_ANCHOR_RE = re.compile(
@@ -402,3 +403,203 @@ def apply_table_notes(docx_path: Path) -> int:
             {document_name: ET.tostring(root, encoding="utf-8", xml_declaration=True)},
         )
     return count
+
+
+_TBL_PR_ORDER = [
+    "tblStyle", "tblpPr", "tblOverlap", "bidiVisual",
+    "tblStyleRowBandSize", "tblStyleColBandSize", "tblW", "jc",
+    "tblCellSpacing", "tblInd", "tblBorders", "shd", "tblLayout",
+    "tblCellMar", "tblLook", "tblCaption", "tblDescription",
+]
+_TR_PR_ORDER = [
+    "cnfStyle", "divId", "gridBefore", "gridAfter", "wBefore", "wAfter",
+    "cantSplit", "trHeight", "tblHeader", "tblCellSpacing", "jc", "hidden",
+]
+_TC_PR_ORDER = [
+    "cnfStyle", "tcW", "gridSpan", "hMerge", "vMerge", "tcBorders",
+    "shd", "noWrap", "tcMar", "textDirection", "tcFitText", "vAlign", "hideMark",
+]
+_R_PR_ORDER = [
+    "rStyle", "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps",
+    "strike", "dstrike", "outline", "shadow", "emboss", "imprint",
+    "noProof", "snapToGrid", "vanish", "webHidden", "color", "spacing",
+    "w", "kern", "position", "sz", "szCs",
+]
+
+
+def _set_ordered_element(
+    parent: ET.Element,
+    order: list[str],
+    name: str,
+    attributes: dict[str, str] | None = None,
+) -> ET.Element:
+    tag = f"{W}{name}"
+    element = parent.find(tag)
+    if element is None:
+        target_idx = order.index(name)
+        insert_at = len(parent)
+        for idx, child in enumerate(parent):
+            local = child.tag[len(W):] if child.tag.startswith(W) else ""
+            if local in order and order.index(local) > target_idx:
+                insert_at = idx
+                break
+        element = ET.Element(tag)
+        parent.insert(insert_at, element)
+    if attributes is not None:
+        element.attrib.clear()
+        element.attrib.update(attributes)
+    return element
+
+
+def _scale_column_widths(raw_widths: list[int], target_width: int) -> list[int]:
+    if not raw_widths:
+        return [target_width]
+    clean = [max(w, 1) for w in raw_widths]
+    total = sum(clean)
+    scaled = [max(1, round(w * target_width / total)) for w in clean]
+    diff = target_width - sum(scaled)
+    if diff != 0:
+        widest_idx = max(range(len(scaled)), key=lambda idx: scaled[idx])
+        scaled[widest_idx] = max(1, scaled[widest_idx] + diff)
+    return scaled
+
+
+def format_content_tables(docx_path: Path) -> int:
+    """Center top-level content tables at full text width with crisp three-line borders and cell padding."""
+    document_name = "word/document.xml"
+    with zipfile.ZipFile(docx_path, "r") as source_zip:
+        raw = source_zip.read(document_name)
+    register_namespaces(raw)
+    root = ET.fromstring(raw)
+    body = root.find(f"{W}body")
+    if body is None:
+        return 0
+
+    content_tables = [
+        child for child in list(body) if child.tag == f"{W}tbl" and _is_content_table(child)
+    ]
+    if not content_tables:
+        return 0
+
+    text_width = text_width_twips_from_root(root)
+
+    for tbl in content_tables:
+        tbl_pr = tbl.find(f"{W}tblPr")
+        if tbl_pr is None:
+            tbl_pr = ET.Element(f"{W}tblPr")
+            tbl.insert(0, tbl_pr)
+        _set_ordered_element(tbl_pr, _TBL_PR_ORDER, "tblW", {f"{W}w": str(text_width), f"{W}type": "dxa"})
+        _set_ordered_element(tbl_pr, _TBL_PR_ORDER, "jc", {f"{W}val": "center"})
+        _set_ordered_element(tbl_pr, _TBL_PR_ORDER, "tblInd", {f"{W}w": "0", f"{W}type": "dxa"})
+
+        borders = _set_ordered_element(tbl_pr, _TBL_PR_ORDER, "tblBorders", {})
+        borders.clear()
+        ET.SubElement(borders, f"{W}top", {f"{W}val": "single", f"{W}sz": "12", f"{W}space": "0", f"{W}color": "000000"})
+        ET.SubElement(borders, f"{W}left", {f"{W}val": "nil"})
+        ET.SubElement(borders, f"{W}bottom", {f"{W}val": "single", f"{W}sz": "12", f"{W}space": "0", f"{W}color": "000000"})
+        ET.SubElement(borders, f"{W}right", {f"{W}val": "nil"})
+        ET.SubElement(borders, f"{W}insideH", {f"{W}val": "nil"})
+        ET.SubElement(borders, f"{W}insideV", {f"{W}val": "nil"})
+
+        cell_mar = _set_ordered_element(tbl_pr, _TBL_PR_ORDER, "tblCellMar", {})
+        cell_mar.clear()
+        for edge, w_val in (("top", "60"), ("left", "120"), ("bottom", "60"), ("right", "120")):
+            ET.SubElement(cell_mar, f"{W}{edge}", {f"{W}w": w_val, f"{W}type": "dxa"})
+
+        rows = tbl.findall(f"{W}tr")
+        if not rows:
+            continue
+
+        grid = tbl.find(f"{W}tblGrid")
+        if grid is None:
+            grid = ET.Element(f"{W}tblGrid")
+            tbl.insert(list(tbl).index(tbl_pr) + 1, grid)
+        raw_cols = []
+        for col in grid.findall(f"{W}gridCol"):
+            try:
+                raw_cols.append(int(col.get(f"{W}w", "0")))
+            except ValueError:
+                raw_cols.append(0)
+        if not raw_cols or all(w <= 0 for w in raw_cols):
+            first_spans = 0
+            for tc in rows[0].findall(f"{W}tc"):
+                gs = tc.find(f"{W}tcPr/{W}gridSpan")
+                first_spans += int(gs.get(f"{W}val", "1")) if gs is not None else 1
+            raw_cols = [1] * max(first_spans, 1)
+
+        scaled_widths = _scale_column_widths(raw_cols, text_width)
+        grid.clear()
+        for w_val in scaled_widths:
+            ET.SubElement(grid, f"{W}gridCol", {f"{W}w": str(w_val)})
+
+        header_indices: set[int] = {0}
+        for r_idx in range(1, len(rows)):
+            if rows[r_idx].find(f"{W}trPr/{W}tblHeader") is not None:
+                header_indices.add(r_idx)
+            else:
+                break
+        last_header_idx = max(header_indices)
+
+        for r_idx, tr in enumerate(rows):
+            tr_pr = tr.find(f"{W}trPr")
+            if tr_pr is None:
+                tr_pr = ET.Element(f"{W}trPr")
+                tr.insert(0, tr_pr)
+            _set_ordered_element(tr_pr, _TR_PR_ORDER, "cantSplit", {})
+            if r_idx in header_indices:
+                _set_ordered_element(tr_pr, _TR_PR_ORDER, "tblHeader", {})
+
+            col_cursor = 0
+            is_header = r_idx in header_indices
+            for tc in tr.findall(f"{W}tc"):
+                tc_pr = tc.find(f"{W}tcPr")
+                if tc_pr is None:
+                    tc_pr = ET.Element(f"{W}tcPr")
+                    tc.insert(0, tc_pr)
+                gs_el = tc_pr.find(f"{W}gridSpan")
+                span = max(1, int(gs_el.get(f"{W}val", "1"))) if gs_el is not None else 1
+                cell_w = sum(scaled_widths[col_cursor : col_cursor + span]) or scaled_widths[min(col_cursor, len(scaled_widths) - 1)]
+                col_cursor += span
+
+                _set_ordered_element(tc_pr, _TC_PR_ORDER, "tcW", {f"{W}w": str(cell_w), f"{W}type": "dxa"})
+                _set_ordered_element(tc_pr, _TC_PR_ORDER, "vAlign", {f"{W}val": "center"})
+                if r_idx == last_header_idx:
+                    tc_borders = _set_ordered_element(tc_pr, _TC_PR_ORDER, "tcBorders", {})
+                    tc_borders.clear()
+                    ET.SubElement(
+                        tc_borders,
+                        f"{W}bottom",
+                        {f"{W}val": "single", f"{W}sz": "6", f"{W}space": "0", f"{W}color": "000000"},
+                    )
+
+                for cell_p in tc.findall(f"{W}p"):
+                    ppr = cell_p.find(f"{W}pPr")
+                    if ppr is None:
+                        ppr = ET.Element(f"{W}pPr")
+                        cell_p.insert(0, ppr)
+                    existing_jc = ppr.find(f"{W}jc")
+                    existing_jc_val = existing_jc.get(f"{W}val") if existing_jc is not None else None
+                    target_jc = existing_jc_val if existing_jc_val in {"right", "center"} else ("center" if is_header else "left")
+                    set_paragraph_property(ppr, "jc", {f"{W}val": target_jc})
+                    set_paragraph_property(ppr, "ind", {f"{W}left": "0", f"{W}firstLine": "0"})
+                    set_paragraph_property(
+                        ppr,
+                        "spacing",
+                        {f"{W}before": "40", f"{W}after": "40", f"{W}line": "276", f"{W}lineRule": "auto"},
+                    )
+                    for run in cell_p.iter(f"{W}r"):
+                        rpr = run.find(f"{W}rPr")
+                        if rpr is None:
+                            rpr = ET.Element(f"{W}rPr")
+                            run.insert(0, rpr)
+                        _set_ordered_element(rpr, _R_PR_ORDER, "sz", {f"{W}val": "21"})
+                        _set_ordered_element(rpr, _R_PR_ORDER, "szCs", {f"{W}val": "21"})
+                        if is_header:
+                            _set_ordered_element(rpr, _R_PR_ORDER, "b", {})
+                            _set_ordered_element(rpr, _R_PR_ORDER, "bCs", {})
+
+    rewrite_package(
+        docx_path,
+        {document_name: ET.tostring(root, encoding="utf-8", xml_declaration=True)},
+    )
+    return len(content_tables)

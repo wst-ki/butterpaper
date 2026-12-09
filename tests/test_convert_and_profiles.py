@@ -68,12 +68,28 @@ class ProfileAndReferenceStyleTests(unittest.TestCase):
         self.assertEqual(h4_fonts.get(W + "eastAsia"), "宋体")
         self.assertEqual(h4_rpr.find(f"{W}i").get(W + "val"), "0")
 
-        # Bibliography uses hanging indent, not firstLine
+        # Bibliography uses hanging indent + matching 420 twips tab stop, not firstLine
         bib_ind = by_id["Bibliography"].find(f"{W}pPr/{W}ind")
         self.assertIsNotNone(bib_ind)
         self.assertIsNone(bib_ind.get(W + "firstLine"))
         self.assertEqual(bib_ind.get(W + "hanging"), "420")
         self.assertEqual(bib_ind.get(W + "left"), "420")
+        bib_tab = by_id["Bibliography"].find(f"{W}pPr/{W}tabs/{W}tab")
+        self.assertIsNotNone(bib_tab)
+        self.assertEqual(bib_tab.get(W + "val"), "left")
+        self.assertEqual(bib_tab.get(W + "pos"), "420")
+
+        # Figure, CaptionedFigure, and ImageCaption are centered with zero firstLine indent
+        for style_id in ("Figure", "CaptionedFigure", "ImageCaption"):
+            ppr = by_id[style_id].find(f"{W}pPr")
+            self.assertEqual(ppr.find(f"{W}jc").get(W + "val"), "center")
+            self.assertEqual(ppr.find(f"{W}ind").get(W + "firstLine"), "0")
+
+        # Table style defines centered three-line rules (12 / 6 / 12)
+        tbl_borders = by_id["Table"].find(f"{W}tblPr/{W}tblBorders")
+        self.assertEqual(tbl_borders.find(f"{W}top").get(W + "sz"), "12")
+        self.assertEqual(tbl_borders.find(f"{W}bottom").get(W + "sz"), "12")
+        self.assertEqual(by_id["Table"].find(f"{W}tblPr/{W}jc").get(W + "val"), "center")
 
         # FirstParagraph inherits BodyText indent (no own ind)
         self.assertIsNone(by_id["FirstParagraph"].find(f"{W}pPr/{W}ind"))
@@ -350,6 +366,67 @@ class FigureAndTableFieldTests(unittest.TestCase):
             eq_tables = root.findall(f"{W}body/{W}tbl")
             self.assertIsNotNone(eq_tables[0].find(f".//{M}oMathPara"))
             self.assertEqual(paragraph_text(eq_tables[1]), "A.1")
+
+    def test_format_content_tables_centers_and_stretches_three_line_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            docx = Path(tmp) / "tbl_fmt.docx"
+            _make_minimal_docx(
+                docx,
+                '<w:tbl>'
+                '<w:tblPr><w:tblStyle w:val="Table"/><w:tblW w:type="auto" w:w="0"/></w:tblPr>'
+                '<w:tblGrid><w:gridCol w:w="2640"/><w:gridCol w:w="2640"/><w:gridCol w:w="2640"/></w:tblGrid>'
+                '<w:tr><w:trPr><w:tblHeader w:val="on"/></w:trPr>'
+                '<w:tc><w:tcPr/><w:p><w:r><w:t>指标</w:t></w:r></w:p></w:tc>'
+                '<w:tc><w:tcPr/><w:p><w:pPr><w:jc w:val="right"/></w:pPr><w:r><w:t>数值</w:t></w:r></w:p></w:tc>'
+                '<w:tc><w:tcPr/><w:p><w:r><w:t>单位</w:t></w:r></w:p></w:tc>'
+                '</w:tr>'
+                '<w:tr>'
+                '<w:tc><w:tcPr/><w:p><w:r><w:t>一致性</w:t></w:r></w:p></w:tc>'
+                '<w:tc><w:tcPr/><w:p><w:pPr><w:jc w:val="right"/></w:pPr><w:r><w:t>100</w:t></w:r></w:p></w:tc>'
+                '<w:tc><w:tcPr/><w:p><w:r><w:t>%</w:t></w:r></w:p></w:tc>'
+                '</w:tr>'
+                '</w:tbl>',
+            )
+            self.assertEqual(tables.format_content_tables(docx), 1)
+            with zipfile.ZipFile(docx) as z:
+                root = ET.fromstring(z.read("word/document.xml"))
+            tbl = root.find(f"{W}body/{W}tbl")
+            tbl_pr = tbl.find(f"{W}tblPr")
+            self.assertEqual(tbl_pr.find(f"{W}tblW").get(f"{W}w"), "8306")
+            self.assertEqual(tbl_pr.find(f"{W}jc").get(f"{W}val"), "center")
+            borders = tbl_pr.find(f"{W}tblBorders")
+            self.assertEqual(borders.find(f"{W}top").get(f"{W}sz"), "12")
+            self.assertEqual(borders.find(f"{W}bottom").get(f"{W}sz"), "12")
+            cols = [int(c.get(f"{W}w")) for c in tbl.findall(f"{W}tblGrid/{W}gridCol")]
+            self.assertEqual(sum(cols), 8306)
+            rows = tbl.findall(f"{W}tr")
+            first_cell = rows[0].find(f"{W}tc")
+            self.assertEqual(first_cell.find(f"{W}tcPr/{W}tcBorders/{W}bottom").get(f"{W}sz"), "6")
+            hdr_rpr = first_cell.find(f"{W}p/{W}r/{W}rPr")
+            self.assertIsNotNone(hdr_rpr.find(f"{W}b"))
+            self.assertEqual(hdr_rpr.find(f"{W}sz").get(f"{W}val"), "21")
+            # Explicit right alignment preserved on second column
+            self.assertEqual(rows[1].findall(f"{W}tc")[1].find(f"{W}p/{W}pPr/{W}jc").get(f"{W}val"), "right")
+
+    def test_normalize_bibliography_tabs_converts_literal_tab_to_word_tab(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            docx = Path(tmp) / "bib.docx"
+            _make_minimal_docx(
+                docx,
+                '<w:p><w:pPr><w:pStyle w:val="Bibliography"/></w:pPr>'
+                '<w:r><w:t>[1]</w:t></w:r>'
+                '<w:r><w:t> </w:t></w:r>'
+                '<w:r><w:t>\t</w:t></w:r>'
+                '<w:r><w:t>Smith A. Test Paper.</w:t></w:r>'
+                '</w:p>',
+            )
+            self.assertEqual(convert._normalize_bibliography_tabs(docx), 1)
+            with zipfile.ZipFile(docx) as z:
+                root = ET.fromstring(z.read("word/document.xml"))
+            bib_p = root.find(f"{W}body/{W}p")
+            self.assertIsNotNone(bib_p.find(f"{W}r/{W}tab"))
+            self.assertNotIn("\t", paragraph_text(bib_p))
+            self.assertEqual(paragraph_text(bib_p), "[1]Smith A. Test Paper.")
 
 
 class FilterOriginTests(unittest.TestCase):

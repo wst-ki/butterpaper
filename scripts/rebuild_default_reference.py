@@ -146,6 +146,40 @@ def patch_academic_zh_styles(styles_root: ET.Element) -> None:
             if ind is not None:
                 ppr.remove(ind)
 
+    # Figure & CaptionedFigure: centered, zero first-line indent (overrides Normal's 480 twips)
+    if "Figure" in by_id:
+        _set_ppr(
+            by_id["Figure"],
+            before=120,
+            after=60,
+            line=240,
+            jc="center",
+            ind={"left": "0", "firstLine": "0"},
+        )
+    if "CaptionedFigure" in by_id:
+        _set_ppr(
+            by_id["CaptionedFigure"],
+            before=120,
+            after=60,
+            line=240,
+            jc="center",
+            ind={"left": "0", "firstLine": "0"},
+            keep_next=True,
+            keep_lines=True,
+        )
+
+    # ImageCaption: centered, 10 pt, regular, zero indent (matches TableCaption alignment)
+    if "ImageCaption" in by_id:
+        _set_ppr(
+            by_id["ImageCaption"],
+            before=40,
+            after=60,
+            line=300,
+            jc="center",
+            ind={"left": "0", "firstLine": "0"},
+        )
+        _set_rpr(by_id["ImageCaption"], sz=20, bold=False, italic=False)
+
     # TableCaption: centered, bold, non-italic, 10.5 pt, keepNext with table
     if "TableCaption" in by_id:
         _set_ppr(
@@ -160,7 +194,7 @@ def patch_academic_zh_styles(styles_root: ET.Element) -> None:
         )
         _set_rpr(by_id["TableCaption"], sz=21, bold=True, italic=False)
 
-    # Bibliography: hanging indent (not firstLine), 10.5 pt, 1.25x spacing
+    # Bibliography: hanging indent (not firstLine) + matching 420 twips tab stop, 10.5 pt, 1.25x spacing
     if "Bibliography" in by_id:
         _set_ppr(
             by_id["Bibliography"],
@@ -170,7 +204,43 @@ def patch_academic_zh_styles(styles_root: ET.Element) -> None:
             jc="both",
             ind={"left": "420", "hanging": "420"},
         )
+        bib_ppr = _ensure_child(by_id["Bibliography"], f"{W}pPr")
+        set_paragraph_property(bib_ppr, "tabs", {})
+        tabs_el = bib_ppr.find(f"{W}tabs")
+        assert tabs_el is not None
+        tabs_el.clear()
+        ET.SubElement(tabs_el, f"{W}tab", {f"{W}val": "left", f"{W}pos": "420"})
         _set_rpr(by_id["Bibliography"], sz=21, bold=False, italic=False)
+
+    # Table style (type="table"): centered three-line table (top/bottom 1.5 pt = sz 12, mid 0.75 pt = sz 6)
+    table_style = by_id.get("Table")
+    if table_style is not None and table_style.get(f"{W}type") == "table":
+        for child in list(table_style):
+            if child.tag in {f"{W}tblPr", f"{W}tblStylePr"}:
+                table_style.remove(child)
+        tbl_pr = ET.SubElement(table_style, f"{W}tblPr")
+        ET.SubElement(tbl_pr, f"{W}jc", {f"{W}val": "center"})
+        ET.SubElement(tbl_pr, f"{W}tblInd", {f"{W}w": "0", f"{W}type": "dxa"})
+        borders = ET.SubElement(tbl_pr, f"{W}tblBorders")
+        ET.SubElement(borders, f"{W}top", {f"{W}val": "single", f"{W}sz": "12", f"{W}space": "0", f"{W}color": "000000"})
+        ET.SubElement(borders, f"{W}left", {f"{W}val": "nil"})
+        ET.SubElement(borders, f"{W}bottom", {f"{W}val": "single", f"{W}sz": "12", f"{W}space": "0", f"{W}color": "000000"})
+        ET.SubElement(borders, f"{W}right", {f"{W}val": "nil"})
+        ET.SubElement(borders, f"{W}insideH", {f"{W}val": "nil"})
+        ET.SubElement(borders, f"{W}insideV", {f"{W}val": "nil"})
+        cell_mar = ET.SubElement(tbl_pr, f"{W}tblCellMar")
+        for edge, w_val in (("top", "60"), ("left", "120"), ("bottom", "60"), ("right", "120")):
+            ET.SubElement(cell_mar, f"{W}{edge}", {f"{W}w": w_val, f"{W}type": "dxa"})
+
+        first_row = ET.SubElement(table_style, f"{W}tblStylePr", {f"{W}type": "firstRow"})
+        fr_tbl_pr = ET.SubElement(first_row, f"{W}tblPr")
+        ET.SubElement(fr_tbl_pr, f"{W}jc", {f"{W}val": "center"})
+        fr_tr_pr = ET.SubElement(first_row, f"{W}trPr")
+        ET.SubElement(fr_tr_pr, f"{W}jc", {f"{W}val": "center"})
+        fr_tc_pr = ET.SubElement(first_row, f"{W}tcPr")
+        fr_borders = ET.SubElement(fr_tc_pr, f"{W}tcBorders")
+        ET.SubElement(fr_borders, f"{W}bottom", {f"{W}val": "single", f"{W}sz": "6", f"{W}space": "0", f"{W}color": "000000"})
+        ET.SubElement(fr_tc_pr, f"{W}vAlign", {f"{W}val": "center"})
 
     # TableNote: left-aligned, 9.5 pt, no first-line indent, compact spacing below three-line tables
     table_note = by_id.get("TableNote")

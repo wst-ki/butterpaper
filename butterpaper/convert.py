@@ -36,6 +36,7 @@ from butterpaper.profiles import DEFAULT_CSL_PATH, DEFAULT_PROFILE, get_profile,
 from butterpaper.tables import (
     add_table_fields,
     apply_table_notes,
+    format_content_tables,
     load_table_manifest,
     prepare_table_anchors_in_markdown,
 )
@@ -99,11 +100,28 @@ def _equation_paragraph(source: ET.Element, alignment: str) -> ET.Element:
         properties.remove(tabs)
     set_paragraph_property(
         properties,
+        "spacing",
+        {f"{W}before": "80", f"{W}after": "80", f"{W}line": "240", f"{W}lineRule": "auto"},
+    )
+    set_paragraph_property(
+        properties,
         "ind",
         {f"{W}left": "0", f"{W}right": "0", f"{W}firstLine": "0"},
     )
     set_paragraph_property(properties, "jc", {f"{W}val": alignment})
     return paragraph
+
+
+def _equation_number_rpr() -> ET.Element:
+    rpr = ET.Element(f"{W}rPr")
+    rfonts = ET.SubElement(rpr, f"{W}rFonts")
+    rfonts.set(f"{W}ascii", "Times New Roman")
+    rfonts.set(f"{W}hAnsi", "Times New Roman")
+    rfonts.set(f"{W}eastAsia", "宋体")
+    rfonts.set(f"{W}cs", "Times New Roman")
+    ET.SubElement(rpr, f"{W}sz", {f"{W}val": "24"})
+    ET.SubElement(rpr, f"{W}szCs", {f"{W}val": "24"})
+    return rpr
 
 
 def _numbered_equation_table(
@@ -169,19 +187,18 @@ def _numbered_equation_table(
             for child in list(number_paragraph):
                 if child.tag != f"{W}pPr":
                     number_paragraph.remove(child)
+            num_rpr = _equation_number_rpr()
             if bookmark_name and bookmark_id is not None and seq_number is not None:
                 for part in (
-                    run_with_text("(", None),
+                    run_with_text("(", num_rpr),
                     bookmark_element(bookmark_name, bookmark_id, True),
-                    *field_runs(f"SEQ {sequence} \\* ARABIC", str(seq_number), None),
+                    *field_runs(f"SEQ {sequence} \\* ARABIC", str(seq_number), num_rpr),
                     bookmark_element(bookmark_name, bookmark_id, False),
-                    run_with_text(")", None),
+                    run_with_text(")", num_rpr),
                 ):
                     number_paragraph.append(part)
             else:
-                run = ET.SubElement(number_paragraph, f"{W}r")
-                text = ET.SubElement(run, f"{W}t")
-                text.text = label
+                number_paragraph.append(run_with_text(label, num_rpr))
             cell.append(number_paragraph)
     return table
 
@@ -582,6 +599,11 @@ def add_figure_fields(
             if caption_parent is None:
                 raise ValueError(f"Could not locate caption paragraph parent for figure {number}.")
             english_caption = copy.deepcopy(caption)
+            cap_ppr = caption.find(f"{W}pPr")
+            if cap_ppr is None:
+                cap_ppr = ET.Element(f"{W}pPr")
+                caption.insert(0, cap_ppr)
+            set_paragraph_property(cap_ppr, "keepNext", {})
             for child in list(english_caption):
                 if child.tag != f"{W}pPr":
                     english_caption.remove(child)
@@ -733,6 +755,73 @@ def _prepare_pandoc_csl(csl_path: Path, tmp_dir: Path) -> tuple[Path, Path | Non
         handle.write(serialized)
         tmp_path = Path(handle.name)
     return tmp_path, tmp_path
+
+
+def _normalize_bibliography_tabs(docx_path: Path) -> int:
+    """Replace literal '\\t' characters in Pandoc Bibliography paragraphs with Word <w:tab/> elements."""
+    document_name = "word/document.xml"
+    with zipfile.ZipFile(docx_path, "r") as source_zip:
+        raw = source_zip.read(document_name)
+    register_namespaces(raw)
+    root = ET.fromstring(raw)
+
+    converted = 0
+    for paragraph in root.iter(f"{W}p"):
+        ppr = paragraph.find(f"{W}pPr")
+        ps = ppr.find(f"{W}pStyle") if ppr is not None else None
+        if ps is None or ps.get(f"{W}val") != "Bibliography":
+            continue
+        children = list(paragraph)
+        new_children: list[ET.Element] = []
+        changed_para = False
+        for child in children:
+            if child.tag != f"{W}r":
+                new_children.append(child)
+                continue
+            texts = child.findall(f"{W}t")
+            if len(texts) != 1 or any(sub.tag not in {f"{W}rPr", f"{W}t"} for sub in child):
+                new_children.append(child)
+                continue
+            txt = texts[0].text or ""
+            if "\t" not in txt:
+                new_children.append(child)
+                continue
+
+            changed_para = True
+            rpr = child.find(f"{W}rPr")
+            parts = txt.split("\t")
+            for idx_part, part in enumerate(parts):
+                if idx_part == 0:
+                    # Strip redundant space-only run immediately preceding literal \t
+                    trimmed = part.rstrip(" ")
+                    if trimmed:
+                        new_children.append(run_with_text(trimmed, rpr))
+                    elif (
+                        not part
+                        and new_children
+                        and new_children[-1].tag == f"{W}r"
+                        and len(new_children[-1].findall(f"{W}t")) == 1
+                        and (new_children[-1].find(f"{W}t").text or "") == " "
+                    ):
+                        new_children.pop()
+                elif part:
+                    new_children.append(run_with_text(part, rpr))
+                if idx_part < len(parts) - 1:
+                    tab_run = ET.Element(f"{W}r")
+                    if rpr is not None:
+                        tab_run.append(copy.deepcopy(rpr))
+                    ET.SubElement(tab_run, f"{W}tab")
+                    new_children.append(tab_run)
+        if changed_para:
+            paragraph[:] = new_children
+            converted += 1
+
+    if converted > 0:
+        rewrite_package(
+            docx_path,
+            {document_name: ET.tostring(root, encoding="utf-8", xml_declaration=True)},
+        )
+    return converted
 
 
 def run_build(args: argparse.Namespace) -> int:
@@ -1102,8 +1191,11 @@ def run_build(args: argparse.Namespace) -> int:
                 explicit_anchors=table_explicit_anchors,
                 require_references=table_require_refs,
             )
+        format_content_tables(temporary)
         apply_table_notes(temporary)
         restore_equation_tags(temporary, labels, auto_refs=effective_auto_refs)
+        if bibliography and not zotero_live and not zotero_restore:
+            _normalize_bibliography_tabs(temporary)
         if archive:
             from butterpaper.zotero_bridge import restore_fields
             restore_fields(temporary, archive)
