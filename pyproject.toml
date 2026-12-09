@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "butterpaper"
+version = "0.3.0"
+description = "Deterministic Markdown-to-DOCX academic publishing pipeline with fixed format profiles and live Zotero fields."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.9"
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/wst-ki/butterpaper"
+Repository = "https://github.com/wst-ki/butterpaper"
+Issues = "https://github.com/wst-ki/butterpaper/issues"
+
+[project.scripts]
+butterpaper = "butterpaper.cli:main"
+bp = "butterpaper.cli:main"
+
+[tool.uv]
+package = true
+
+[tool.setuptools.packages.find]
+include = ["butterpaper*"]
+
+[tool.setuptools.package-data]
+butterpaper = [
+    "filters/*.json",
+    "js/*.js",
+    "profiles/*/*.docx",
+    "profiles/*/*.json",
+    "styles/*.csl",
+]

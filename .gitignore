@@ -1,0 +1,40 @@
+# Secrets: never commit to git
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+auth.json
+credentials*.json
+secrets/
+token.json
+*_token.json
+
+# Machine-local, runtime outputs, and build artifacts
+.local/
+scratch/
+tmp/
+outputs/
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+build/
+dist/
+node_modules/
+.DS_Store
+*.log
+
+# Large local data and reference PDFs
+data/
+!data/README.md
+docs/参考文献/**/*.zip
+docs/参考文献/**/*.pdf
+docs/references/**/*.zip
+docs/references/**/*.pdf
+
+# Local planning notes and private discussions (kept out of public git)
+plan/
+docs/讨论/
+docs/对话/
+docs/README.md

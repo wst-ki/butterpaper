@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Deterministically patch a Pandoc reference.docx to produce Butterpaper's academic-zh profile."""
+from __future__ import annotations
+
+import argparse
+import shutil
+import zipfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+from butterpaper.docx_xml import W, register_namespaces, rewrite_package, set_paragraph_property
+
+LATIN_FONT = "Times New Roman"
+EAST_ASIA_FONT = "宋体"
+
+
+def _ensure_child(parent: ET.Element, tag: str) -> ET.Element:
+    child = parent.find(tag)
+    if child is None:
+        child = ET.SubElement(parent, tag)
+    return child
+
+
+def _set_rpr(
+    style: ET.Element,
+    *,
+    sz: int,
+    bold: bool | None = None,
+    italic: bool | None = None,
+    color: str = "000000",
+    latin: str = LATIN_FONT,
+    east_asia: str = EAST_ASIA_FONT,
+) -> None:
+    rpr = _ensure_child(style, f"{W}rPr")
+    rpr.clear()
+    rfonts = ET.SubElement(rpr, f"{W}rFonts")
+    rfonts.set(f"{W}ascii", latin)
+    rfonts.set(f"{W}hAnsi", latin)
+    rfonts.set(f"{W}eastAsia", east_asia)
+    rfonts.set(f"{W}cs", latin)
+    if bold is True:
+        ET.SubElement(rpr, f"{W}b")
+        ET.SubElement(rpr, f"{W}bCs")
+    elif bold is False:
+        ET.SubElement(rpr, f"{W}b", {f"{W}val": "0"})
+        ET.SubElement(rpr, f"{W}bCs", {f"{W}val": "0"})
+    if italic is True:
+        ET.SubElement(rpr, f"{W}i")
+        ET.SubElement(rpr, f"{W}iCs")
+    elif italic is False:
+        ET.SubElement(rpr, f"{W}i", {f"{W}val": "0"})
+        ET.SubElement(rpr, f"{W}iCs", {f"{W}val": "0"})
+    ET.SubElement(rpr, f"{W}color", {f"{W}val": color})
+    ET.SubElement(rpr, f"{W}sz", {f"{W}val": str(sz)})
+    ET.SubElement(rpr, f"{W}szCs", {f"{W}val": str(sz)})
+
+
+def _set_ppr(
+    style: ET.Element,
+    *,
+    before: int,
+    after: int,
+    line: int = 360,
+    jc: str = "left",
+    ind: dict[str, str] | None = None,
+    keep_next: bool = False,
+    keep_lines: bool = False,
+    outline_lvl: int | None = None,
+    remove_num_pr: bool = False,
+) -> None:
+    ppr = _ensure_child(style, f"{W}pPr")
+    if remove_num_pr:
+        num = ppr.find(f"{W}numPr")
+        if num is not None:
+            ppr.remove(num)
+    if keep_next:
+        set_paragraph_property(ppr, "keepNext", {})
+    if keep_lines:
+        set_paragraph_property(ppr, "keepLines", {})
+    set_paragraph_property(
+        ppr,
+        "spacing",
+        {
+            f"{W}before": str(before),
+            f"{W}after": str(after),
+            f"{W}line": str(line),
+            f"{W}lineRule": "auto",
+        },
+    )
+    if ind is not None:
+        set_paragraph_property(ppr, "ind", {f"{W}{k}": v for k, v in ind.items()})
+    set_paragraph_property(ppr, "jc", {f"{W}val": jc})
+    if outline_lvl is not None:
+        set_paragraph_property(ppr, "outlineLvl", {f"{W}val": str(outline_lvl)})
+
+
+def patch_academic_zh_styles(styles_root: ET.Element) -> None:
+    """Fix heading hierarchy, Title size, Heading4 explicit fonts, TableCaption, FirstParagraph, Bibliography."""
+    by_id = {style.get(f"{W}styleId"): style for style in styles_root.findall(f"{W}style")}
+
+    # Title (18 pt) > Heading1 (16 pt) > Heading2 (14 pt) > Heading3 (13 pt) > Heading4 (12 pt bold) > Body (12 pt)
+    if "Title" in by_id:
+        _set_ppr(by_id["Title"], before=120, after=120, line=360, jc="center", ind={"left": "0", "firstLine": "0"})
+        _set_rpr(by_id["Title"], sz=36, bold=True, italic=False)
+
+    if "Subtitle" in by_id:
+        _set_ppr(
+            by_id["Subtitle"],
+            before=0,
+            after=120,
+            line=360,
+            jc="center",
+            ind={"left": "0", "firstLine": "0"},
+            remove_num_pr=True,
+        )
+        _set_rpr(by_id["Subtitle"], sz=28, bold=False, italic=False)
+
+    headings = [
+        ("Heading1", 32, True, 360, 120, 0),
+        ("Heading2", 28, True, 240, 80, 1),
+        ("Heading3", 26, True, 160, 60, 2),
+        ("Heading4", 24, True, 120, 40, 3),
+        ("Heading5", 24, False, 80, 40, 4),
+        ("Heading6", 24, False, 60, 40, 5),
+    ]
+    for style_id, sz, bold, before, after, lvl in headings:
+        if style_id in by_id:
+            _set_ppr(
+                by_id[style_id],
+                before=before,
+                after=after,
+                line=360,
+                jc="left",
+                ind={"left": "0", "firstLine": "0"},
+                keep_next=True,
+                keep_lines=True,
+                outline_lvl=lvl,
+            )
+            _set_rpr(by_id[style_id], sz=sz, bold=bold, italic=False)
+
+    # FirstParagraph inherits BodyText's 2-character first-line indent
+    if "FirstParagraph" in by_id:
+        ppr = by_id["FirstParagraph"].find(f"{W}pPr")
+        if ppr is not None:
+            ind = ppr.find(f"{W}ind")
+            if ind is not None:
+                ppr.remove(ind)
+
+    # TableCaption: centered, bold, non-italic, 10.5 pt, keepNext with table
+    if "TableCaption" in by_id:
+        _set_ppr(
+            by_id["TableCaption"],
+            before=120,
+            after=60,
+            line=300,
+            jc="center",
+            ind={"left": "0", "firstLine": "0"},
+            keep_next=True,
+            keep_lines=True,
+        )
+        _set_rpr(by_id["TableCaption"], sz=21, bold=True, italic=False)
+
+    # Bibliography: hanging indent (not firstLine), 10.5 pt, 1.25x spacing
+    if "Bibliography" in by_id:
+        _set_ppr(
+            by_id["Bibliography"],
+            before=0,
+            after=0,
+            line=300,
+            jc="both",
+            ind={"left": "420", "hanging": "420"},
+        )
+        _set_rpr(by_id["Bibliography"], sz=21, bold=False, italic=False)
+
+
+def rebuild_reference_docx(source: Path, target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if source.resolve() != target.resolve():
+        shutil.copyfile(source, target)
+    with zipfile.ZipFile(target, "r") as z:
+        raw = z.read("word/styles.xml")
+    register_namespaces(raw)
+    styles_root = ET.fromstring(raw)
+    patch_academic_zh_styles(styles_root)
+    rewrite_package(
+        target,
+        {"word/styles.xml": ET.tostring(styles_root, encoding="utf-8", xml_declaration=True)},
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path, help="Input reference.docx to patch")
+    parser.add_argument("target", type=Path, help="Output patched reference.docx")
+    args = parser.parse_args()
+    rebuild_reference_docx(args.source, args.target)
+    print(f"Rebuilt {args.target}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

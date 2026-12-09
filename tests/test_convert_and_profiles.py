@@ -1,0 +1,253 @@
+"""Tests for zero-dependency DOCX helpers, profiles, figure/table SEQ/REF fields, and filter pinning."""
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+import zipfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+from butterpaper import convert, profiles, tables, zotero_bridge, zotero_filter
+from butterpaper.docx_xml import M, W, docx_text_width_mm, docx_text_width_twips, field_runs, paragraph_text
+
+
+def _make_minimal_docx(path: Path, body_xml: str) -> None:
+    doc = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+        'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+        "<w:body>"
+        f"{body_xml}"
+        '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:bottom="1440" w:left="1800" w:right="1800"/></w:sectPr>'
+        "</w:body></w:document>"
+    )
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("word/document.xml", doc.encode("utf-8"))
+        z.writestr(
+            "[Content_Types].xml",
+            b'<?xml version="1.0" encoding="utf-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>',
+        )
+        z.writestr(
+            "_rels/.rels",
+            b'<?xml version="1.0" encoding="utf-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>',
+        )
+
+
+class ProfileAndReferenceStyleTests(unittest.TestCase):
+    def test_default_profile_resolves_and_has_expected_width(self):
+        prof = profiles.get_profile("academic-zh")
+        ref = Path(prof["reference_docx"])
+        self.assertTrue(ref.is_file())
+        self.assertEqual(docx_text_width_twips(ref), 8306)
+        self.assertAlmostEqual(docx_text_width_mm(ref), 146.5086, places=3)
+
+    def test_default_reference_styles_hierarchy_and_bibliography_fixed(self):
+        ref = profiles.resolve_reference_docx("academic-zh")
+        with zipfile.ZipFile(ref) as z:
+            self.assertIsNone(z.testzip())
+            styles = ET.fromstring(z.read("word/styles.xml"))
+        by_id = {s.get(W + "styleId"): s for s in styles.findall(W + "style")}
+
+        def font_sz(style_id: str) -> int:
+            return int(by_id[style_id].find(f"{W}rPr/{W}sz").get(W + "val"))
+
+        # Title > Heading1 > Heading2 > Heading3 > Heading4 == BodyText
+        self.assertEqual(font_sz("Title"), 36)
+        self.assertEqual(font_sz("Heading1"), 32)
+        self.assertEqual(font_sz("Heading2"), 28)
+        self.assertEqual(font_sz("Heading3"), 26)
+        self.assertEqual(font_sz("Heading4"), 24)
+        self.assertGreater(font_sz("Title"), font_sz("Heading1"))
+        self.assertGreater(font_sz("Heading2"), font_sz("Heading3"))
+
+        # Heading4 must have explicit Latin and East-Asia fonts and no italic
+        h4_rpr = by_id["Heading4"].find(f"{W}rPr")
+        h4_fonts = h4_rpr.find(f"{W}rFonts")
+        self.assertEqual(h4_fonts.get(W + "ascii"), "Times New Roman")
+        self.assertEqual(h4_fonts.get(W + "eastAsia"), "宋体")
+        self.assertEqual(h4_rpr.find(f"{W}i").get(W + "val"), "0")
+
+        # Bibliography uses hanging indent, not firstLine
+        bib_ind = by_id["Bibliography"].find(f"{W}pPr/{W}ind")
+        self.assertIsNotNone(bib_ind)
+        self.assertIsNone(bib_ind.get(W + "firstLine"))
+        self.assertEqual(bib_ind.get(W + "hanging"), "420")
+        self.assertEqual(bib_ind.get(W + "left"), "420")
+
+        # FirstParagraph inherits BodyText indent (no own ind)
+        self.assertIsNone(by_id["FirstParagraph"].find(f"{W}pPr/{W}ind"))
+
+    def test_csl_has_no_project_coupling(self):
+        csl_path = profiles.DEFAULT_CSL_PATH
+        text = csl_path.read_text(encoding="utf-8")
+        self.assertIn("http://www.zotero.org/styles/butterpaper-gbt7714-numeric-superscript", text)
+        self.assertIn("http://creativecommons.org/licenses/by-sa/3.0/", text)
+        self.assertNotIn("/Users/", text)
+
+
+class FigureAndTableFieldTests(unittest.TestCase):
+    def test_figure_fields_use_bp_bookmark_and_preserve_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            docx = Path(tmp) / "fig.docx"
+            _make_minimal_docx(
+                docx,
+                "<w:p><w:r><w:t>如图1和Fig. 1所示。</w:t></w:r></w:p>"
+                "<w:p><w:r><w:t>DOCX_FIGURE_CAPTION_1</w:t></w:r></w:p>",
+            )
+            fig_meta = [
+                {
+                    "number": 1,
+                    "image": Path(tmp) / "dummy.png",
+                    "caption": "研究区位置示意",
+                    "title_en": "Location of the study area",
+                    "width_mm": 120.0,
+                    "reference_prefixes": ["图", "Fig.", "Figure"],
+                    "caption_label": "图",
+                    "english_caption_label": "Fig.",
+                    "sequence": "Figure",
+                }
+            ]
+            convert.add_figure_fields(docx, fig_meta)
+            info = zotero_bridge.inspect_docx(docx)
+            self.assertEqual(info["figure_bookmarks"], ["_BPFigure1"])
+            self.assertEqual(info["seq_fields"], 1)
+            self.assertEqual(info["ref_fields"], 3)  # 图1 + Fig. 1 + English caption
+
+            with zipfile.ZipFile(docx) as z:
+                root = ET.fromstring(z.read("word/document.xml"))
+            paras = [paragraph_text(p) for p in root.findall(f".//{W}body/{W}p")]
+            self.assertEqual(paras[0], "如图1和Fig. 1所示。")
+            self.assertEqual(paras[1], "图1 研究区位置示意")
+            self.assertEqual(paras[2], "Fig. 1. Location of the study area")
+
+    def test_table_fields_sequential_binding_and_prefix_preservation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            docx = Path(tmp) / "tbl.docx"
+            _make_minimal_docx(
+                docx,
+                "<w:p><w:r><w:t>结果见表1及Table 1汇总。</w:t></w:r></w:p>"
+                "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>指标</w:t></w:r></w:p></w:tc></w:tr></w:tbl>",
+            )
+            tbl_meta = [
+                {
+                    "number": 1,
+                    "caption": "核心指标对比",
+                    "title_en": "Comparison of core indicators",
+                    "reference_prefixes": ["表", "Table", "Tab."],
+                    "caption_label": "表",
+                    "english_caption_label": "Table",
+                    "sequence": "Table",
+                }
+            ]
+            tables.add_table_fields(docx, tbl_meta, explicit_anchors=False)
+            info = zotero_bridge.inspect_docx(docx)
+            self.assertEqual(info["table_bookmarks"], ["_BPTable1"])
+            self.assertEqual(info["seq_fields"], 1)
+            self.assertEqual(info["ref_fields"], 3)  # 表1 + Table 1 + English caption
+            self.assertEqual(info["content_tables"], 1)
+
+            with zipfile.ZipFile(docx) as z:
+                root = ET.fromstring(z.read("word/document.xml"))
+            body_children = list(root.find(W + "body"))
+            # Order: prose p, zh caption p, en caption p, table, sectPr
+            self.assertEqual(body_children[0].tag, W + "p")
+            self.assertEqual(body_children[1].tag, W + "p")
+            self.assertEqual(body_children[2].tag, W + "p")
+            self.assertEqual(body_children[3].tag, W + "tbl")
+            self.assertEqual(paragraph_text(body_children[0]), "结果见表1及Table 1汇总。")
+            self.assertEqual(paragraph_text(body_children[1]), "表1 核心指标对比")
+            self.assertEqual(paragraph_text(body_children[2]), "Table 1. Comparison of core indicators")
+
+    def test_table_fields_explicit_anchors_and_existing_zotero_field_untouched(self):
+        md = (
+            "结果见表1。\n\n"
+            "Table: [table:1]\n\n"
+            "| A | B |\n|---|---|\n| 1 | 2 |\n"
+        )
+        tbl_meta = [
+            {
+                "number": 1,
+                "caption": "实验参数",
+                "title_en": None,
+                "reference_prefixes": ["表", "Table", "Tab."],
+                "caption_label": "表",
+                "english_caption_label": "Table",
+                "sequence": "Table",
+            }
+        ]
+        transformed, used = tables.prepare_table_anchors_in_markdown(md, tbl_meta)
+        self.assertTrue(used)
+        self.assertIn("Table: DOCX_TABLE_CAPTION_1", transformed)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            docx = Path(tmp) / "tbl_zot.docx"
+            # Put a Zotero citation whose cached text literally contains "表1" — it must NOT be touched!
+            zot_code = 'ADDIN ZOTERO_ITEM CSL_CITATION {"citationID":"id1","citationItems":[{"id":"1","uris":["http://zotero.org/users/1/items/AAAAAAAA"]}]}'
+            zot_xml = "".join(ET.tostring(r, encoding="unicode") for r in field_runs(zot_code, "[表1]", None))
+            _make_minimal_docx(
+                docx,
+                f"<w:p><w:r><w:t>结果见表1</w:t></w:r>{zot_xml}<w:r><w:t>。</w:t></w:r></w:p>"
+                "<w:p><w:pPr><w:pStyle w:val=\"TableCaption\"/></w:pPr><w:r><w:t>DOCX_TABLE_CAPTION_1</w:t></w:r></w:p>"
+                "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc></w:tr></w:tbl>",
+            )
+            tables.add_table_fields(docx, tbl_meta, explicit_anchors=True)
+            info = zotero_bridge.inspect_docx(docx)
+            self.assertEqual(info["citation_fields"], 1)
+            self.assertEqual(info["seq_fields"], 1)
+            self.assertEqual(info["ref_fields"], 1)  # Only prose 表1, NOT inside Zotero field!
+
+    def test_equation_tags_and_table_order_do_not_collide(self):
+        labels = convert.equation_tags("$$\ny = ax + b \\tag{1}\n$$\n\n$$\nz = 1 \\tag*{A.1}\n$$\n")
+        self.assertEqual(labels, ["(1)", "A.1"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            docx = Path(tmp) / "eq.docx"
+            _make_minimal_docx(
+                docx,
+                "<w:p><w:r><w:t>见表1。</w:t></w:r></w:p>"
+                "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>数据</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"
+                "<w:p><m:oMathPara><m:oMath/></m:oMathPara></w:p>",
+            )
+            tbl_meta = [
+                {
+                    "number": 1,
+                    "caption": "数据表",
+                    "title_en": None,
+                    "reference_prefixes": ["表"],
+                    "caption_label": "表",
+                    "english_caption_label": "Table",
+                    "sequence": "Table",
+                }
+            ]
+            tables.add_table_fields(docx, tbl_meta, explicit_anchors=False)
+            convert.restore_equation_tags(docx, ["(1)"])
+            info = zotero_bridge.inspect_docx(docx)
+            self.assertEqual(info["content_tables"], 1)
+            self.assertEqual(info["equation_tables"], 1)
+            self.assertEqual(info["table_bookmarks"], ["_BPTable1"])
+
+
+class FilterOriginTests(unittest.TestCase):
+    def test_filter_origin_manifest_and_sha256_verification(self):
+        origin = zotero_filter.load_filter_origin()
+        self.assertEqual(origin["revision"], "5904ae6")
+        self.assertEqual(len(origin["sha256"]), 64)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_filter = Path(tmp) / "zotero.lua"
+            bad_filter.write_text("-- tampered\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                zotero_filter.verify_filter(bad_filter)
+            report = zotero_filter.verify_filter(bad_filter, allow_unverified=True)
+            self.assertFalse(report["verified"])
+
+            # Verify import via fetch_filter fails on bad checksum
+            dest = Path(tmp) / "installed" / "zotero.lua"
+            with self.assertRaises(ValueError):
+                zotero_filter.fetch_filter(dest=dest, from_file=bad_filter)
+            self.assertFalse(dest.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

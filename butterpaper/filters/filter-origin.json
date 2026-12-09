@@ -1,0 +1,6 @@
+{
+  "url": "https://retorque.re/zotero-better-bibtex/exporting/zotero.lua",
+  "revision": "5904ae6",
+  "sha256": "fc439b3122155feac8d4027132e6d98e53daf6be128925309cd12535b776ab94",
+  "purpose": "Pin the upstream Better BibTeX Pandoc Lua filter for live Zotero citation field generation; no library writes."
+}

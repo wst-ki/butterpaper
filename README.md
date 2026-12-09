@@ -1,0 +1,78 @@
+# Butterpaper
+
+Butterpaper (`bp`) 是面向学术写作的**确定性 `Markdown → DOCX` 出版管线**：固定流程 + 固定格式模板皮肤（非内容模板）+ 固定 Zotero 活动引文域。
+
+- **统一由 `uv` 管理，零第三方 Python 依赖**：本项目统一使用 **`uv`** 运行（`uv run bp ...` / `uv run butterpaper ...`，或通过 `uv tool install --editable .` 全局安装后在任意目录直接执行 `bp ...`），无需裸调 `python3`。仅需 `uv` + `pandoc` 即可离线完成基础学术排版。
+- **Obsidian 分章论文工作台**：支持 `bp init` 生成分章文件夹、`bp_chapters` 自动合并多章、Obsidian 正文直插图（`![[fig1.png]]`）/三线表自动转为 Word `SEQ`/`REF` 交叉引用、以及 `bp matrix check` 三方核验文献规划表。
+- **真 Zotero 活动引文域**：支持 Markdown `[@citekey]` 审核、数字引用迁移、`--zotero-live`（Zotero Local API + SHA256 校验的 Better BibTeX `zotero.lua` + 可选 `citeproc.js` 可见缓存）、以及 `--zotero-restore` 离线活动域还原。生成的 DOCX 可在 Mac Word 中直接由 Zotero 官方插件编辑（`Add/Edit Citation`）和刷新（`Refresh`）。
+
+## 安装与运行（统一使用 `uv`）
+
+```bash
+# 方式 1（推荐）：通过 uv 全局可编辑安装，之后在任意 Obsidian 论文目录可直接敲 `bp` / `butterpaper`
+uv tool install --editable .
+
+# 方式 2：在仓库目录内通过 uv run 直接执行（自动使用 .venv 与 uv.lock）
+uv sync
+uv run bp --version
+```
+
+## 快速开始
+
+```bash
+# 0. 一键初始化 Obsidian 分章论文文件夹（00-总控 / 00-框架 / 00-文献规划表 / 分章 .md）
+bp init /path/to/my-paper --title "我的论文标题"
+
+# 1. 在 Obsidian 里分章写作（正文直接插 ![[fig1.png]] + 图1/表1双语题注与 [@citekey]）后，一键零参数合并渲染 Word
+bp build /path/to/my-paper/00-总控.md
+# 单章快速预览，或 YAML 设了 bp_mode: live 但没开 Zotero 时加 --plain：
+bp build /path/to/my-paper/01-引言.md --plain
+
+# 2. 文献规划表三方联动核验（00-文献规划表.md ↔ 各章正文 [@citekey] ↔ 可选 --zotero）
+bp matrix check /path/to/my-paper/00-总控.md
+# 开启 Zotero 时追加 --zotero（并可同步导出 .csl.json 缓存）：
+# bp matrix check /path/to/my-paper/00-总控.md --zotero --csl-output runs/items.csl.json
+
+# 3. 校验或获取 SHA256 锁定的 Better BibTeX zotero.lua
+bp filter info
+bp filter fetch          # 下载并校验到 ~/.local/share/butterpaper/filters/zotero.lua
+# 或导入本机既有文件：
+# bp filter fetch --from-file /path/to/zotero.lua
+
+# 4. Zotero Local API 只读审校（支持 [@citekey] 稿件与旧式数字编号稿件）
+bp audit /path/to/my-paper/00-总控.md \
+  --citekeys \
+  --output runs/audit.json \
+  --csl-output runs/items.csl.json
+
+# 5. 生成带真实 Zotero 活动域的 DOCX（需在 Mac 开启 Zotero + Better BibTeX）
+bp build /path/to/my-paper/00-总控.md \
+  --zotero-live \
+  --zotero-style butterpaper-gbt7714-numeric-superscript \
+  --zotero-cache-csl butterpaper/styles/gbt7714-numeric-superscript.csl \
+  --zotero-cache-items runs/items.csl.json
+
+# 6. 结构自检（Zotero 引文域、文献表域、文档偏好、图/表 SEQ/REF 域、公式表）
+bp inspect /path/to/my-paper/outputs/manuscript.docx
+
+# 7. 活动域归档与离线还原
+bp archive runs/manuscript-live.docx --output runs/manuscript.archived.md
+bp build runs/manuscript.archived.md --zotero-restore --output runs/manuscript-restored.docx
+```
+
+*(如未全局安装，将以上命令中的 `bp` 替换为 `uv run bp` 或 `uv run --project /path/to/butterpaper bp` 即可。)*
+
+## 文档与测试
+
+- 固定输入格式契约、端到端工作流与跨平台验收边界：见 [docs/markdown-contract.md](docs/markdown-contract.md)
+- 运行单元测试（统一用 `uv`）：
+
+```bash
+uv run python -m unittest discover -s tests -v
+```
+
+## 开源协议
+
+- 本仓库的 Python 代码、脚本与默认 `academic-zh` 格式模板基于 **MIT License** 开源（见 [LICENSE](LICENSE)）。
+- 内置 CSL 样式 [butterpaper/styles/gbt7714-numeric-superscript.csl](butterpaper/styles/gbt7714-numeric-superscript.csl) 派生自上游 `china-national-standard-gb-t-7714-2015-numeric`，沿用原样式 `<rights>` 声明的 **CC BY-SA 3.0** 协议。
+- 上游 Better BibTeX `zotero.lua` 过滤器未在本仓库直接分发；[butterpaper/filters/filter-origin.json](butterpaper/filters/filter-origin.json) 仅锁定上游 URL 与 SHA-256 校验值，供用户通过 `bp filter fetch` 按需下载并校验。

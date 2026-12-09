@@ -1,0 +1,32 @@
+{
+  "name": "academic-zh",
+  "description": "Default Chinese/bilingual academic manuscript format profile (A4, Times New Roman + SimSun, 1.5x line spacing, three-line tables, fixed heading hierarchy, hanging-indent bibliography).",
+  "page": {
+    "size": "A4",
+    "width_twips": 11906,
+    "height_twips": 16838,
+    "margins_twips": {
+      "top": 1440,
+      "bottom": 1440,
+      "left": 1800,
+      "right": 1800
+    }
+  },
+  "typography": {
+    "latin_font": "Times New Roman",
+    "east_asia_font": "宋体",
+    "Title_pt": 18,
+    "Subtitle_pt": 14,
+    "Heading1_pt": 16,
+    "Heading2_pt": 14,
+    "Heading3_pt": 13,
+    "Heading4_pt": 12,
+    "BodyText_pt": 12,
+    "TableCaption_pt": 10.5,
+    "ImageCaption_pt": 10,
+    "Bibliography_pt": 10.5,
+    "Bibliography_indent": "hanging 420 twips"
+  },
+  "default_zotero_style": "butterpaper-gbt7714-numeric-superscript",
+  "default_csl": "styles/gbt7714-numeric-superscript.csl"
+}

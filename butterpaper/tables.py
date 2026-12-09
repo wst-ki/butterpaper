@@ -1,0 +1,364 @@
+"""Table captioning and Word SEQ/REF cross-reference fields, symmetric with figures."""
+from __future__ import annotations
+
+import copy
+import json
+import re
+import zipfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+from butterpaper.docx_xml import (
+    M,
+    W,
+    bookmark_element,
+    field_runs,
+    iter_plain_runs,
+    paragraph_text,
+    register_namespaces,
+    rewrite_package,
+    run_with_text,
+)
+
+TABLE_ANCHOR_RE = re.compile(
+    r"^(?P<lead>[ \t]*(?:Table)?:[ \t]*)\[table:(?P<num>[1-9]\d*)\][ \t]*$",
+    re.M,
+)
+
+
+def load_table_manifest(path: Path) -> list[dict[str, object]]:
+    """Load and validate reusable table caption / cross-reference metadata."""
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError(f"Could not read table manifest {path}: {error}") from error
+    rows = payload.get("tables") if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("Table manifest must contain a non-empty 'tables' array.")
+
+    tables: list[dict[str, object]] = []
+    seen: set[int] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("Each table manifest entry must be a JSON object.")
+        number = row.get("number")
+        if not isinstance(number, int) or isinstance(number, bool) or number < 1:
+            raise ValueError("Each table needs a positive integer 'number'.")
+        if number in seen:
+            raise ValueError(f"Duplicate table number in manifest: {number}.")
+        seen.add(number)
+        caption = row.get("caption")
+        title_en = row.get("title_en")
+        if not isinstance(caption, str) or not caption.strip():
+            raise ValueError(f"Table {number} needs non-empty caption text.")
+        if title_en is not None and (not isinstance(title_en, str) or not title_en.strip()):
+            raise ValueError(f"Table {number} title_en must be non-empty text when provided.")
+        prefixes = row.get("reference_prefixes", ["表", "Table", "Tab."])
+        if (
+            not isinstance(prefixes, list)
+            or not prefixes
+            or not all(isinstance(prefix, str) and prefix for prefix in prefixes)
+        ):
+            raise ValueError(
+                f"Table {number} reference_prefixes must be a non-empty string array."
+            )
+        label = row.get("caption_label", "表")
+        english_label = row.get("english_caption_label", "Table")
+        sequence = row.get("sequence", "Table")
+        if not isinstance(label, str) or not label:
+            raise ValueError(f"Table {number} caption_label must be a non-empty string.")
+        if not isinstance(english_label, str) or not english_label:
+            raise ValueError(f"Table {number} english_caption_label must be a non-empty string.")
+        if not isinstance(sequence, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,39}", sequence):
+            raise ValueError(f"Table {number} sequence must be a Word sequence name.")
+        tables.append(
+            {
+                "number": number,
+                "caption": caption.strip(),
+                "title_en": title_en.strip() if isinstance(title_en, str) else None,
+                "reference_prefixes": prefixes,
+                "caption_label": label,
+                "english_caption_label": english_label,
+                "sequence": sequence,
+            }
+        )
+    tables.sort(key=lambda table: int(table["number"]))
+    sequences = {str(table["sequence"]) for table in tables}
+    if len(sequences) != 1:
+        raise ValueError("All tables in one manifest must use the same sequence name.")
+    return tables
+
+
+def table_reference_pattern(table: dict[str, object]) -> re.Pattern[str]:
+    prefixes = sorted(table["reference_prefixes"], key=len, reverse=True)
+    alternatives = "|".join(re.escape(prefix) for prefix in prefixes)
+    number = int(table["number"])
+    return re.compile(rf"(?P<prefix>{alternatives})(?P<space>\s*){number}(?!\d)")
+
+
+def prepare_table_anchors_in_markdown(markdown: str, tables: list[dict[str, object]]) -> tuple[str, bool]:
+    """Replace explicit `Table: [table:N]` / `: [table:N]` anchors with deterministic caption markers.
+
+    Returns (transformed_markdown, used_explicit_anchors). If no explicit `[table:N]` anchors are
+    present, returns the unchanged Markdown and False so DOCX post-processing binds top-level
+    content tables in strict 1..N document order.
+    """
+    expected_numbers = {int(t["number"]) for t in tables}
+    found_numbers: list[int] = []
+
+    def _sub(match: re.Match[str]) -> str:
+        num = int(match.group("num"))
+        found_numbers.append(num)
+        return f"{match.group('lead')}DOCX_TABLE_CAPTION_{num}"
+
+    transformed = TABLE_ANCHOR_RE.sub(_sub, markdown)
+    if not found_numbers:
+        return markdown, False
+
+    if len(found_numbers) != len(set(found_numbers)):
+        raise ValueError("Duplicate [table:N] anchor found in Markdown.")
+    found_set = set(found_numbers)
+    unknown = sorted(found_set - expected_numbers)
+    missing = sorted(expected_numbers - found_set)
+    if unknown:
+        raise ValueError(f"Markdown contains [table:N] anchor(s) absent from table manifest: {unknown}")
+    if missing:
+        raise ValueError(f"Table manifest entry/entries lack [table:N] anchor(s) in Markdown: {missing}")
+    return transformed, True
+
+
+def _replace_token_run(
+    paragraph: ET.Element,
+    run: ET.Element,
+    token: str,
+    replacement: list[ET.Element],
+) -> bool:
+    texts = run.findall(f"{W}t")
+    if len(texts) != 1 or any(child.tag not in (f"{W}rPr", f"{W}t") for child in run):
+        raise ValueError("A table reference spans formatted or non-text Word runs.")
+    text_node = texts[0]
+    current = text_node.text or ""
+    start = current.find(token)
+    if start < 0:
+        return False
+    parent = next((candidate for candidate in paragraph.iter() if run in list(candidate)), None)
+    if parent is None:
+        raise ValueError("Could not locate a paragraph parent for a table reference.")
+    run_properties = run.find(f"{W}rPr")
+    index = list(parent).index(run)
+    additions: list[ET.Element] = []
+    if current[:start]:
+        additions.append(run_with_text(current[:start], run_properties))
+    additions.extend(replacement)
+    if current[start + len(token):]:
+        additions.append(run_with_text(current[start + len(token):], run_properties))
+    parent.remove(run)
+    for offset, node in enumerate(additions):
+        parent.insert(index + offset, node)
+    return True
+
+
+def _make_table_caption_paragraph() -> ET.Element:
+    paragraph = ET.Element(f"{W}p")
+    ppr = ET.SubElement(paragraph, f"{W}pPr")
+    ET.SubElement(ppr, f"{W}pStyle", {f"{W}val": "TableCaption"})
+    return paragraph
+
+
+def _is_content_table(tbl: ET.Element) -> bool:
+    return tbl.find(f".//{M}oMathPara") is None
+
+
+def add_table_fields(
+    docx_path: Path,
+    tables: list[dict[str, object]],
+    explicit_anchors: bool = False,
+    require_references: bool = True,
+) -> None:
+    """Turn table captions and prose references into Word SEQ/REF fields.
+
+    Must run BEFORE `restore_equation_tags` so numbered display-equation layout tables are not
+    counted as content tables.
+    """
+    document_name = "word/document.xml"
+    with zipfile.ZipFile(docx_path, "r") as source_zip:
+        raw = source_zip.read(document_name)
+    register_namespaces(raw)
+    root = ET.fromstring(raw)
+    body = root.find(f"{W}body")
+    if body is None:
+        raise ValueError("DOCX word/document.xml is missing w:body.")
+
+    bookmarks = [element for element in root.iter(f"{W}bookmarkStart")]
+    used_ids = [int(item.get(f"{W}id", "0")) for item in bookmarks]
+    next_id = max(used_ids, default=0) + 1
+    used_names = {item.get(f"{W}name", "") for item in bookmarks}
+    sequence = str(tables[0]["sequence"])
+    caption_paragraphs_set: set[ET.Element] = set()
+    caption_hits: set[int] = set()
+    reference_hits = {int(table["number"]): 0 for table in tables}
+
+    if not explicit_anchors:
+        content_tables = [child for child in list(body) if child.tag == f"{W}tbl" and _is_content_table(child)]
+        if len(content_tables) != len(tables):
+            raise ValueError(
+                f"Table manifest lists {len(tables)} table(s), but DOCX contains "
+                f"{len(content_tables)} top-level content table(s). "
+                "Add explicit `Table: [table:N]` anchors or align manifest count with Markdown tables."
+            )
+        for table_meta, tbl_elem in zip(tables, content_tables):
+            number = int(table_meta["number"])
+            idx = list(body).index(tbl_elem)
+            # Reuse an existing preceding TableCaption paragraph if Pandoc created one; otherwise insert one.
+            prev = body[idx - 1] if idx > 0 else None
+            prev_style = None
+            if prev is not None and prev.tag == f"{W}p":
+                ppr = prev.find(f"{W}pPr")
+                ps = ppr.find(f"{W}pStyle") if ppr is not None else None
+                prev_style = ps.get(f"{W}val") if ps is not None else None
+            if prev is not None and prev_style == "TableCaption":
+                caption_p = prev
+                for child in list(caption_p):
+                    if child.tag != f"{W}pPr":
+                        caption_p.remove(child)
+            else:
+                caption_p = _make_table_caption_paragraph()
+                body.insert(idx, caption_p)
+            caption_p.append(run_with_text(f"DOCX_TABLE_CAPTION_{number}", None))
+
+    paragraphs = list(root.iter(f"{W}p"))
+    for table_meta in tables:
+        number = int(table_meta["number"])
+        marker = f"DOCX_TABLE_CAPTION_{number}"
+        matched_captions = [p for p in paragraphs if paragraph_text(p).strip() == marker]
+        if len(matched_captions) != 1:
+            raise ValueError(
+                f"Expected one generated caption marker for table {number}; "
+                f"found {len(matched_captions)}."
+            )
+        caption = matched_captions[0]
+        caption_run = next(
+            (run for run in caption.iter(f"{W}r") if marker in paragraph_text(run)),
+            None,
+        )
+        if caption_run is None:
+            raise ValueError(f"Could not locate caption text run for table {number}.")
+        run_properties = caption_run.find(f"{W}rPr")
+        parent = next((candidate for candidate in caption.iter() if caption_run in list(candidate)), None)
+        if parent is None:
+            raise ValueError(f"Could not locate caption run parent for table {number}.")
+        insertion_index = list(parent).index(caption_run)
+        parent.remove(caption_run)
+
+        bookmark_name = f"_BPTable{number}"
+        if bookmark_name in used_names:
+            raise ValueError(f"Word bookmark already exists: {bookmark_name}")
+        bookmark_id = next_id
+        next_id += 1
+        used_names.add(bookmark_name)
+
+        caption_parts: list[ET.Element] = [
+            run_with_text(str(table_meta["caption_label"]), run_properties),
+            bookmark_element(bookmark_name, bookmark_id, True),
+            *field_runs(f"SEQ {sequence} \\* ARABIC", str(number), run_properties),
+            bookmark_element(bookmark_name, bookmark_id, False),
+            run_with_text(f" {table_meta['caption']}", run_properties),
+        ]
+        for offset, part in enumerate(caption_parts):
+            parent.insert(insertion_index + offset, part)
+        caption_paragraphs_set.add(caption)
+        caption_hits.add(number)
+
+        # Also clean up Pandoc's w:tblCaption accessibility attribute if it still holds the marker
+        for tbl_caption in root.iter(f"{W}tblCaption"):
+            if tbl_caption.get(f"{W}val") == marker:
+                tbl_caption.set(
+                    f"{W}val",
+                    f"{table_meta['caption_label']}{number} {table_meta['caption']}",
+                )
+
+        title_en = table_meta.get("title_en")
+        if title_en:
+            caption_parent = next(
+                (candidate for candidate in root.iter() if caption in list(candidate)),
+                None,
+            )
+            if caption_parent is None:
+                raise ValueError(f"Could not locate caption paragraph parent for table {number}.")
+            english_caption = copy.deepcopy(caption)
+            for child in list(english_caption):
+                if child.tag != f"{W}pPr":
+                    english_caption.remove(child)
+            english_properties = next(
+                (
+                    run.find(f"{W}rPr")
+                    for run in caption.iter(f"{W}r")
+                    if run.find(f"{W}rPr") is not None
+                ),
+                run_properties,
+            )
+            english_parts = [
+                run_with_text(f"{table_meta['english_caption_label']} ", english_properties),
+                *field_runs(
+                    f"REF {bookmark_name} \\h \\* MERGEFORMAT",
+                    str(number),
+                    english_properties,
+                ),
+                run_with_text(f". {title_en}", english_properties),
+            ]
+            for part in english_parts:
+                english_caption.append(part)
+            caption_parent.insert(list(caption_parent).index(caption) + 1, english_caption)
+            caption_paragraphs_set.add(english_caption)
+
+    # Replace prose table references while preserving prefixes and skipping existing fields/captions
+    for paragraph in list(root.iter(f"{W}p")):
+        if paragraph in caption_paragraphs_set:
+            continue
+        while True:
+            replaced = False
+            for run in list(iter_plain_runs(paragraph)):
+                nodes = run.findall(f"{W}t")
+                if len(nodes) != 1:
+                    combined = "".join(node.text or "" for node in nodes)
+                    if any(table_reference_pattern(t).search(combined) for t in tables):
+                        raise ValueError("A table reference is split across Word text nodes.")
+                    continue
+                text = nodes[0].text or ""
+                candidates: list[tuple[int, int, re.Match[str]]] = []
+                for table_meta in tables:
+                    match = table_reference_pattern(table_meta).search(text)
+                    if match:
+                        candidates.append((match.start(), int(table_meta["number"]), match))
+                if not candidates:
+                    continue
+                _, number, match = min(candidates, key=lambda item: item[0])
+                token = match.group(0)
+                rpr = run.find(f"{W}rPr")
+                prefix_text = match.group("prefix") + match.group("space")
+                replacement = [
+                    run_with_text(prefix_text, rpr),
+                    *field_runs(f"REF _BPTable{number} \\h \\* MERGEFORMAT", str(number), rpr),
+                ]
+                if not _replace_token_run(paragraph, run, token, replacement):
+                    raise ValueError(f"Could not replace table reference {token!r}.")
+                reference_hits[number] += 1
+                replaced = True
+                break
+            if not replaced:
+                break
+
+    if require_references:
+        missing_references = [number for number, count in reference_hits.items() if count == 0]
+        if missing_references:
+            raise ValueError(
+                "No Word cross-reference field was generated for table(s): "
+                + ", ".join(str(number) for number in missing_references)
+            )
+    if caption_hits != set(reference_hits):
+        raise ValueError("Not all manifest tables received a generated caption.")
+
+    rewrite_package(
+        docx_path,
+        {document_name: ET.tostring(root, encoding="utf-8", xml_declaration=True)},
+    )
