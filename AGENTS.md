@@ -12,15 +12,16 @@ Start with `README.md` and `docs/markdown-contract.md` for the input contract, f
 
 This repository (`wst-ki/butterpaper`) is **PUBLIC**.
 
-- Local planning notes and private discussions live under `plan/`, `docs/讨论/`, `docs/对话/`, and `docs/README.md`, which are gitignored in `.gitignore`.
-- **Never** force-add (`git add -f`) `plan/`, `docs/讨论/`, `docs/对话/`, credentials, machine-specific paths, or private infrastructure details into git commits.
-- Keep all tracked files (`butterpaper/`, `tests/`, `scripts/`, `docs/markdown-contract.md`, `README.md`, `AGENTS.md`, `pyproject.toml`) clean, self-contained, and safe for public open-source distribution.
+- Personal notes, internal plans, and private discussions belong strictly in gitignored directories (`private/`, `plan/`, `plans/`, `docs/讨论/`, `docs/对话/`, `docs/参考文献/`, and `docs/README.md`).
+- **Never** force-add (`git add -f`) any of those directories, credentials, host home paths, `.docx` author metadata, or machine-specific infrastructure details into git commits.
+- Keep all tracked files (`butterpaper/`, `examples/`, `tests/`, `scripts/`, `docs/markdown-contract.md`, `README.md`, `AGENTS.md`, `CHANGELOG.md`, `pyproject.toml`) clean, self-contained, and safe for public open-source distribution.
 
 ## Development & Verification Conventions
 
 - **Runtime (`uv` only)**: Standardize on **`uv`** (`uv run bp ...` / `uv run butterpaper ...`, or `uv tool install --editable .` for global `bp`). Keep runtime dependencies at zero third-party packages (`dependencies = []` in `pyproject.toml`).
-- **Tests**: Run the full unit test suite via:
+- **Tests & Hygiene Check**: Before committing or pushing, run both the full unit test suite and the public hygiene guard:
   ```bash
   uv run python -m unittest discover -s tests -v
+  uv run python scripts/check_public_hygiene.py --all --check-git-identity
   ```
 - **Live Zotero & Word verification**: Offline structure checks (`bp inspect`), profile rendering, formula tables, figure/table `SEQ`/`REF` fields, and `--zotero-restore` work headlessly on Linux and macOS (with `pandoc`). Live citation field generation (`--zotero-live`) and final `Zotero → Refresh` / `Add/Edit Citation` verification require macOS Word + Zotero with Better BibTeX.

@@ -33,8 +33,11 @@ docs/参考文献/**/*.pdf
 docs/references/**/*.zip
 docs/references/**/*.pdf
 
-# Local planning notes and private discussions (kept out of public git)
+# Dedicated private workspace & local planning notes (never tracked in public git)
+private/
 plan/
+plans/
 docs/讨论/
 docs/对话/
+docs/参考文献/
 docs/README.md

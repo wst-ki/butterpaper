@@ -2,6 +2,8 @@
 
 Butterpaper (`bp`) 是面向学术写作的**确定性 `Markdown → DOCX` 出版管线**：固定流程 + 固定格式模板皮肤（非内容模板）+ 固定 Zotero 活动引文域。
 
+> **Early Preview (`v0.3.0`)**：本项目由真实中文/双语学术论文工作流驱动；核心格式契约、公式表、图表 `SEQ`/`REF` 域及离线管线均已覆盖单元测试，活动引文域（`--zotero-live` 与 `Zotero → Refresh`）当前主要在 **macOS Word + Zotero + Better BibTeX** 环境下实测验证（Linux 支持无头离线排版与结构自检）。
+
 - **统一由 `uv` 管理，零第三方 Python 依赖**：本项目统一使用 **`uv`** 运行（`uv run bp ...` / `uv run butterpaper ...`，或通过 `uv tool install --editable .` 全局安装后在任意目录直接执行 `bp ...`），无需裸调 `python3`。仅需 `uv` + `pandoc` 即可离线完成基础学术排版。
 - **Obsidian 分章论文工作台**：支持 `bp init` 生成分章文件夹、`bp_chapters` 自动合并多章、Obsidian 正文直插图（`![[fig1.png]]`）/三线表自动转为 Word `SEQ`/`REF` 交叉引用、以及 `bp matrix check` 三方核验文献规划表。
 - **真 Zotero 活动引文域**：支持 Markdown `[@citekey]` 审核、数字引用迁移、`--zotero-live`（Zotero Local API + SHA256 校验的 Better BibTeX `zotero.lua` + 可选 `citeproc.js` 可见缓存）、以及 `--zotero-restore` 离线活动域还原。生成的 DOCX 可在 Mac Word 中直接由 Zotero 官方插件编辑（`Add/Edit Citation`）和刷新（`Refresh`）。
@@ -9,12 +11,25 @@ Butterpaper (`bp`) 是面向学术写作的**确定性 `Markdown → DOCX` 出�
 ## 安装与运行（统一使用 `uv`）
 
 ```bash
-# 方式 1（推荐）：通过 uv 全局可编辑安装，之后在任意 Obsidian 论文目录可直接敲 `bp` / `butterpaper`
+# 方式 1：直接从 GitHub 一行全局安装（无需手动 clone）
+uv tool install git+https://github.com/wst-ki/butterpaper.git
+
+# 方式 2（本地开发）：clone 后可编辑安装，之后在任意 Obsidian 论文目录可直接敲 `bp` / `butterpaper`
 uv tool install --editable .
 
-# 方式 2：在仓库目录内通过 uv run 直接执行（自动使用 .venv 与 uv.lock）
+# 方式 3：在仓库目录内通过 uv run 直接执行（自动使用 .venv 与 uv.lock）
 uv sync
 uv run bp --version
+```
+
+## 10 秒试跑内置示例
+
+仓库内置了一个多章离线可运行最小示例 [examples/minimal-paper/00-总控.md](examples/minimal-paper/00-总控.md)：
+
+```bash
+uv run bp matrix check examples/minimal-paper/00-总控.md
+uv run bp build examples/minimal-paper/00-总控.md
+uv run bp inspect examples/minimal-paper/outputs/demo.docx
 ```
 
 ## 快速开始
@@ -62,14 +77,18 @@ bp build runs/manuscript.archived.md --zotero-restore --output runs/manuscript-r
 
 *(如未全局安装，将以上命令中的 `bp` 替换为 `uv run bp` 或 `uv run --project /path/to/butterpaper bp` 即可。)*
 
-## 文档与测试
+## 文档、测试与隐私护栏
 
 - 固定输入格式契约、端到端工作流与跨平台验收边界：见 [docs/markdown-contract.md](docs/markdown-contract.md)
-- 运行单元测试（统一用 `uv`）：
+- 版本变更记录：见 [CHANGELOG.md](CHANGELOG.md)
+- 运行单元测试与公开仓库卫生检查（统一用 `uv`）：
 
 ```bash
 uv run python -m unittest discover -s tests -v
+uv run python scripts/check_public_hygiene.py
 ```
+
+*(本地私有笔记与自定义黑名单可放在已被 `.gitignore` 忽略的 `private/`、`plan/`、`docs/讨论/` 目录中；建议配合本地 Git `pre-commit` / `pre-push` 钩子自动拦截误提交。)*
 
 ## 开源协议
 
