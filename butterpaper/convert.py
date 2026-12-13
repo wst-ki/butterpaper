@@ -736,6 +736,26 @@ def build_parser() -> argparse.ArgumentParser:
     result.add_argument("--zotero-cache-items", type=Path, help="Audited CSL JSON metadata for --zotero-cache-csl")
     result.add_argument("--zotero-restore", action="store_true", help="Restore fields from self-contained Markdown made by `butterpaper archive`")
     result.add_argument("--no-frontmatter", action="store_true", help="Ignore bp_* / butterpaper YAML front matter build settings")
+    result.add_argument(
+        "--compare-with",
+        type=Path,
+        help="After building, run native Word Compare (macOS) against this original .docx to emit a tracked-changes DOCX",
+    )
+    result.add_argument(
+        "--compare-output",
+        type=Path,
+        help="Output path for --compare-with tracked-changes DOCX (default: <output_stem>_compared.docx)",
+    )
+    result.add_argument(
+        "--compare-author",
+        default="Author",
+        help="Author name recorded on --compare-with Track Changes markup (default: 'Author')",
+    )
+    result.add_argument(
+        "--compare-detect-format-changes",
+        action="store_true",
+        help="Include formatting-only differences in --compare-with output",
+    )
     result.add_argument("--force", action="store_true", help="Replace an existing output DOCX")
     return result
 
@@ -1026,6 +1046,51 @@ def run_build(args: argparse.Namespace) -> int:
     if target.exists() and not effective_force:
         print(f"Output already exists (use --force to replace it): {target}", file=sys.stderr)
         return 2
+
+    raw_compare_with = getattr(args, "compare_with", None)
+    raw_compare_output = getattr(args, "compare_output", None)
+    compare_author = str(getattr(args, "compare_author", "Author") or "Author")
+    compare_detect_fmt = bool(getattr(args, "compare_detect_format_changes", False))
+    if (raw_compare_output is not None or compare_detect_fmt) and raw_compare_with is None:
+        print(
+            "--compare-output and --compare-detect-format-changes require --compare-with.",
+            file=sys.stderr,
+        )
+        return 2
+
+    compare_with_path: Path | None = None
+    compare_target: Path | None = None
+    if raw_compare_with is not None:
+        compare_with_path = absolute(raw_compare_with)
+        if not compare_with_path.is_file():
+            print(f"--compare-with DOCX does not exist: {compare_with_path}", file=sys.stderr)
+            return 2
+        if compare_with_path.suffix.lower() != ".docx":
+            print(f"--compare-with must be a .docx file: {compare_with_path}", file=sys.stderr)
+            return 2
+        compare_target = (
+            absolute(raw_compare_output)
+            if raw_compare_output is not None
+            else target.with_name(f"{target.stem}_compared.docx")
+        )
+        if compare_target.suffix.lower() != ".docx":
+            print(f"--compare-output must end with .docx: {compare_target}", file=sys.stderr)
+            return 2
+        if compare_target in {target, compare_with_path}:
+            print(
+                "--compare-output must differ from both built output and --compare-with.",
+                file=sys.stderr,
+            )
+            return 2
+        if compare_with_path == target:
+            print("--compare-with path must differ from the built output path.", file=sys.stderr)
+            return 2
+        if compare_target.exists() and not effective_force:
+            print(
+                f"Comparison output already exists (use --force to replace it): {compare_target}",
+                file=sys.stderr,
+            )
+            return 2
 
     pandoc = find_pandoc()
     if not pandoc:
@@ -1426,6 +1491,18 @@ def run_build(args: argparse.Namespace) -> int:
             return 2
         temporary.replace(target)
         print(target)
+        if compare_with_path is not None:
+            from butterpaper.compare import compare_docx
+
+            cmp_report = compare_docx(
+                compare_with_path,
+                target,
+                compare_target,
+                author=compare_author,
+                detect_format_changes=compare_detect_fmt,
+                force=effective_force,
+            )
+            print("Comparison DOCX: " + json.dumps(cmp_report, ensure_ascii=False))
         return 0
     except (
         OSError,
@@ -1434,6 +1511,7 @@ def run_build(args: argparse.Namespace) -> int:
         zipfile.BadZipFile,
         ET.ParseError,
         subprocess.CalledProcessError,
+        subprocess.TimeoutExpired,
     ) as error:
         print(f"DOCX conversion failed: {error}", file=sys.stderr)
         return 1

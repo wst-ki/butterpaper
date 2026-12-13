@@ -2,6 +2,12 @@
 
 All notable changes to Butterpaper are documented in this file.
 
+## v0.6.0 (2026-12-13)
+
+### Highlights
+- **Native Word Track Changes comparison (`bp compare`)**: Added zero-dependency `butterpaper/compare.py` invoking macOS Microsoft Word native `compare` via AppleScript (`osascript`). Supports single-file (`bp compare v1.docx v2.docx -o tracked.docx`) and directory batch mode (`bp compare dir_v1/ dir_v2/ -o compared/`), skipping Word `~$` lock files, suppressing format-only noise by default (`--detect-format-changes` opt-in), handling already-open baseline documents without stealing/closing user windows, and returning a verified JSON report (`insertions`, `deletions`, preserved `ZOTERO_ITEM`/`ZOTERO_BIBL` codes, `has_math_pr`).
+- **One-step build + compare (`bp build --compare-with`)**: Added `--compare-with`, `--compare-output`, `--compare-author`, and `--compare-detect-format-changes` to `bp build` so Markdown compilation, Zotero live field generation, and native Word tracked-changes output complete in one command.
+
 ## v0.5.0 (2026-12-09)
 
 ### Highlights

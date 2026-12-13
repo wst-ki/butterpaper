@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from butterpaper import __version__
+from butterpaper.compare import main as compare_main
 from butterpaper.convert import build_parser as _convert_parser
 from butterpaper.convert import run_build
 from butterpaper.literature_matrix import main as matrix_main
@@ -237,6 +238,7 @@ def _usage() -> str:
         "  archive    Archive live Zotero DOCX fields into a self-contained Markdown file\n"
         "  inspect    Check Zotero fields, preferences, figure/table SEQ/REF fields, and equations in a DOCX\n"
         "  filter     Show, verify, or fetch the SHA256-pinned Better BibTeX zotero.lua filter\n"
+        "  compare    Generate native Word Track Changes comparison DOCX from original -> revised (macOS)\n"
         "  template   Inspect or compile user-supplied Word (.dotx/.docx) templates into local profiles\n"
         "  profiles   List or inspect built-in and user-local DOCX format profiles\n"
     )
@@ -270,6 +272,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_inspect(rest)
     if cmd == "filter":
         return _cmd_filter(rest)
+    if cmd == "compare":
+        return compare_main(rest)
     if cmd == "template":
         return _cmd_template(rest)
     if cmd == "profiles":
