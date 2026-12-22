@@ -220,6 +220,7 @@ bp_force: true
   ```
 - **统一命令流**：
   - 导入 Zotero 前防重过滤：`bp bib dedup incoming.bib --out-new new_only.bib --out-review review.bib --report dedup.json`（离线可加 `--against existing.bib` 或 `--no-zotero`）；存量库只读查重：`bp bib duplicates`。
+  - 查询或幂等创建 Zotero 条目组：`bp bib collection list [--filter <text>]` / `bp bib collection create "Parent/Child" [--parents] [--dry-run]`（仅限 `127.0.0.1`/`localhost`，首次写入走官方 `/api/local/authorize` 弹窗授权；令牌以 `0600` 存于 `~/.config/butterpaper/zotero-local-auth.json`，可用 `bp bib auth status|forget` 管理）。
   - 从 Zotero 同步构建项目 `.bib` 与元数据：`bp bib sync 00-总控.md [--collection <path> --recursive | --all-library | --offline] [--cited-only]`。
   - 投稿纯净子集提取：`bp bib subset 00-总控.md -o outputs/submitted.bib [--csl-out ...]`。
   - 安全重映射草稿引用键：`bp bib rewrite 00-总控.md --map dedup.json [--apply]`（跳过代码块与公式）。

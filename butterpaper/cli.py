@@ -234,7 +234,7 @@ def _usage() -> str:
         "  init       Scaffold an Obsidian multi-chapter paper folder (00-总控/框架/文献规划表/分章)\n"
         "  build      Convert single or multi-chapter Markdown to DOCX using a fixed format profile\n"
         "  matrix     Reconcile 00-文献规划表.md against manuscript/chapter [@citekey] and optional Zotero\n"
-        "  bib        Build deduplicated references.bib + bib/ from Zotero, subset, rewrite, or dedup\n"
+        "  bib        Build deduplicated references.bib + bib/, manage Zotero collections, subset, rewrite, or dedup\n"
         "  audit      Read-only Zotero Local API audit (numbered reference list or --citekeys in Markdown)\n"
         "  prepare    Rewrite numbered citations [1,2-3] into audited [@citekey] and export .csl.json\n"
         "  archive    Archive live Zotero DOCX fields into a self-contained Markdown file\n"

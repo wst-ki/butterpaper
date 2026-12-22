@@ -1141,10 +1141,95 @@ def _cmd_rewrite(argv: list[str]) -> int:
     return 0
 
 
+def _cmd_collection(argv: list[str]) -> int:
+    from butterpaper.zotero_write import DEFAULT_API_BASE, create_collection_path, list_collections
+
+    parser = argparse.ArgumentParser(
+        prog="butterpaper bib collection",
+        description="List or idempotently create Zotero collections via Local API v3.",
+    )
+    sub = parser.add_subparsers(dest="subaction", required=True)
+
+    p_list = sub.add_parser("list", help="List personal Zotero collections (read-only)")
+    p_list.add_argument("--filter", dest="filter_text", default="", help="Optional case-insensitive path filter")
+    p_list.add_argument("--api-base", default=DEFAULT_API_BASE)
+
+    p_create = sub.add_parser("create", help="Idempotently create a collection path in local Zotero")
+    p_create.add_argument("path", help="Collection path, e.g. 'Parent/Child'")
+    p_create.add_argument("--parents", action="store_true", help="Create missing parent collections")
+    p_create.add_argument("--dry-run", action="store_true", help="Preview changes without authorizing or writing")
+    p_create.add_argument("--auth-timeout", type=int, default=120, help="Seconds to wait for Zotero desktop approval dialog")
+    p_create.add_argument("--api-base", default=DEFAULT_API_BASE)
+
+    args = parser.parse_args(argv)
+    try:
+        if args.subaction == "list":
+            rows = list_collections(args.api_base, filter_text=args.filter_text)
+            print(json.dumps({"count": len(rows), "collections": rows}, ensure_ascii=False, indent=2))
+            return 0
+        if args.subaction == "create":
+            report = create_collection_path(
+                args.api_base,
+                args.path,
+                parents=args.parents,
+                dry_run=args.dry_run,
+                auth_timeout=args.auth_timeout,
+            )
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+            return 0
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError) as error:
+        print(f"Collection command failed: {error}", file=sys.stderr)
+        return 1
+    return 2
+
+
+def _cmd_auth(argv: list[str]) -> int:
+    from butterpaper.zotero_write import DEFAULT_API_BASE, ZoteroLocalClient
+
+    parser = argparse.ArgumentParser(
+        prog="butterpaper bib auth",
+        description="Inspect or forget cached Zotero Local Write API authorization.",
+    )
+    sub = parser.add_subparsers(dest="subaction", required=True)
+
+    p_status = sub.add_parser("status", help="Show Zotero Local API connection and saved grant status")
+    p_status.add_argument("--api-base", default=DEFAULT_API_BASE)
+
+    p_forget = sub.add_parser("forget", help="Delete saved local API grant")
+    p_forget.add_argument("--api-base", default=DEFAULT_API_BASE)
+    p_forget.add_argument("--all", action="store_true", help="Forget all saved server grants without connecting")
+
+    args = parser.parse_args(argv)
+    try:
+        client = ZoteroLocalClient(args.api_base)
+        if args.subaction == "status":
+            print(json.dumps(client.auth_status(), ensure_ascii=False, indent=2))
+            return 0
+        if args.subaction == "forget":
+            if args.all:
+                removed = client.forget_saved_grant(all_servers=True)
+                print(json.dumps({"forgot": removed, "scope": "all"}, ensure_ascii=False, indent=2))
+            else:
+                client.connect()
+                removed = client.forget_saved_grant(all_servers=False)
+                print(
+                    json.dumps(
+                        {"forgot": removed, "server_id": client.server_id},
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+            return 0
+    except (OSError, ValueError) as error:
+        print(f"Auth command failed: {error}", file=sys.stderr)
+        return 1
+    return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="butterpaper bib",
-        description="Unified Zotero-to-BibTeX builder, pre-import deduplication, and read-only duplicate audit.",
+        description="Unified Zotero-to-BibTeX builder, collection creation, pre-import dedup, and duplicate audit.",
     )
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("sync", help="Build deduplicated references.bib + bib/zotero-items.csl.json from Zotero")
@@ -1152,6 +1237,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("rewrite", help="Safely rewrite [@oldKey] -> [@newKey] using a remap JSON")
     sub.add_parser("dedup", help="Filter incoming .bib file(s) against Zotero / baseline .bib before import")
     sub.add_parser("duplicates", help="Audit duplicate groups in Zotero library (read-only)")
+    sub.add_parser("collection", help="List or idempotently create Zotero collections via Local API v3")
+    sub.add_parser("auth", help="Inspect or forget cached Zotero Local Write API authorization")
 
     args_list = list(sys.argv[1:] if argv is None else argv)
     if not args_list or args_list[0] in {"-h", "--help"}:
@@ -1168,8 +1255,13 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_dedup(rest)
     if action == "duplicates":
         return _cmd_duplicates(rest)
+    if action == "collection":
+        return _cmd_collection(rest)
+    if action == "auth":
+        return _cmd_auth(rest)
     parser.error(
-        f"Unknown bib subcommand: {action!r} (choose 'sync', 'subset', 'rewrite', 'dedup', or 'duplicates')"
+        f"Unknown bib subcommand: {action!r} "
+        "(choose 'sync', 'subset', 'rewrite', 'dedup', 'duplicates', 'collection', or 'auth')"
     )
     return 2
 

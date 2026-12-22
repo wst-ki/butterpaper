@@ -2,6 +2,15 @@
 
 All notable changes to Butterpaper are documented in this file.
 
+## v0.7.1 (2026-12-22)
+
+### Highlights
+- **Loopback-only Zotero Local Write API v3 (`butterpaper/zotero_write.py`)**: Added zero-dependency, version-agnostic (Zotero 10/11+) local write client enforcing `127.0.0.1`/`localhost` only, using the official `/api/local/authorize` desktop approval dialog, storing optional remembered grants with `0600` permissions (`~/.config/butterpaper/zotero-local-auth.json`, overridable via `BUTTERPAPER_ZOTERO_AUTH_FILE`), auto-clearing stale grants on HTTP `401`, and redacting tokens from all outputs and errors.
+- **Zotero collection & auth CLI commands (`bp bib collection` / `bp bib auth`)**:
+  - `bp bib collection list [--filter <text>]` — read-only listing of personal Zotero collections.
+  - `bp bib collection create "<Parent/Child>" [--parents] [--dry-run] [--auth-timeout 120]` — idempotent creation (existing paths return `already_exists` without triggering authorization or writes; missing ancestors require `--parents`).
+  - `bp bib auth status` / `bp bib auth forget [--all]` — inspect or clear cached local API grants without exposing tokens.
+
 ## v0.7.0 (2026-12-22)
 
 ### Highlights

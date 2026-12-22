@@ -2,7 +2,7 @@
 
 Butterpaper (`bp`) 是面向学术写作的**确定性 `Markdown → DOCX` 出版管线**：固定流程 + 固定格式模板皮肤（非内容模板）+ 固定 Zotero 活动引文域。
 
-> **Early Preview (`v0.7.0`)**：本项目由真实中文/双语及英文期刊论文工作流驱动；核心格式契约、通用 `.dotx`/`.docx` 模板编译器（`bp template`）、统一书目与元数据存储（`bp bib`）、原生 Zotero 活动引文域（`--zotero-live-backend manifest`）、公式/图表 `SEQ`/`REF` 域及离线管线均已覆盖单元测试，活动引文域（`--zotero-live` 与 `Zotero → Refresh`）与原生修订对比（`bp compare`）当前主要在 **macOS Word + Zotero** 环境下实测验证（Linux 支持无头离线排版与结构自检）。
+> **Early Preview (`v0.7.1`)**：本项目由真实中文/双语及英文期刊论文工作流驱动；核心格式契约、通用 `.dotx`/`.docx` 模板编译器（`bp template`）、统一书目与元数据存储（`bp bib`）、原生 Zotero 活动引文域（`--zotero-live-backend manifest`）、公式/图表 `SEQ`/`REF` 域及离线管线均已覆盖单元测试，活动引文域（`--zotero-live` 与 `Zotero → Refresh`）与原生修订对比（`bp compare`）当前主要在 **macOS Word + Zotero** 环境下实测验证（Linux 支持无头离线排版与结构自检）。
 
 - **统一由 `uv` 管理，零第三方 Python 依赖**：本项目统一使用 **`uv`** 运行（`uv run bp ...` / `uv run butterpaper ...`，或通过 `uv tool install --editable .` 全局安装后在任意目录直接执行 `bp ...`），无需裸调 `python3`。仅需 `uv` + `pandoc` 即可离线完成基础学术排版。
 - **Obsidian 分章论文工作台**：支持 `bp init` 生成分章文件夹、`bp_chapters` 自动合并多章、Obsidian 正文直插图（`![[fig1.png]]`）/三线表（含表下 `注：/Note:` 表注）与整数 `\tag{N}` 公式自动转为 Word `SEQ`/`REF` 交叉引用、以及 `bp matrix check` 四方核验（`00-文献规划表.md ↔ references.bib ↔ 正文 [@citekey] ↔ 可选 Zotero`）。
@@ -105,6 +105,10 @@ bp bib dedup incoming.bib --out-new new_only.bib --out-review review.bib --repor
 bp bib dedup incoming.bib --against existing.bib --out-new new_only.bib
 # 只读扫描 Zotero 重复条目并给出 recommended_master（优先保留带 citekey / DOI / 字段更全 / 更早入库条目）：
 bp bib duplicates --limit 50 --report dups.json
+# 查看或幂等创建 Zotero 条目组（基于官方 Local Write API v3，首次写入弹出 Zotero 桌面授权框）：
+bp bib collection list --filter project
+bp bib collection create "Parent/Child" [--parents] [--dry-run]
+bp bib auth status   # 查看本地授权状态（bp bib auth forget 可清除缓存令牌）
 ```
 
 *(如未全局安装，将以上命令中的 `bp` 替换为 `uv run bp` 或 `uv run --project /path/to/butterpaper bp` 即可。)*
