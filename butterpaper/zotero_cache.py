@@ -55,6 +55,8 @@ def populate_cache(
     pandoc: str,
     reference_docx: Path,
     omni_ja: Path | None = None,
+    *,
+    locale: str = "zh-CN",
 ) -> dict:
     ns = "{http://purl.org/net/xbiblio/csl}"
     csl = ET.parse(style).getroot()
@@ -116,6 +118,7 @@ def populate_cache(
                     "citations": payloads,
                     "style": style.read_text(encoding="utf-8"),
                     "locales": locales,
+                    "locale": locale,
                 }
             ),
             capture_output=True,

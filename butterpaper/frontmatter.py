@@ -26,6 +26,7 @@ KNOWN_BP_KEYS = {
     "chapters",
     "literature_matrix",
     "bibliography",
+    "bib_dir",
     "csl",
     "asset_dirs",
     "auto_refs",
@@ -33,6 +34,9 @@ KNOWN_BP_KEYS = {
     "table_manifest",
     "zotero_style",
     "zotero_filter",
+    "zotero_items",
+    "zotero_live_backend",
+    "zotero_cache",
     "zotero_cache_csl",
     "zotero_cache_items",
     "zotero_collection",
@@ -45,11 +49,13 @@ KNOWN_BP_KEYS = {
 PATH_KEYS = {
     "reference_doc",
     "output",
+    "bib_dir",
     "literature_matrix",
     "csl",
     "figure_manifest",
     "table_manifest",
     "zotero_filter",
+    "zotero_items",
     "zotero_cache_csl",
     "zotero_cache_items",
 }
@@ -259,12 +265,20 @@ def load_butterpaper_config(markdown: str, source_dir: Path | None = None) -> di
         else:
             raise ValueError("bp_zotero_collection must be a string or list of collection paths.")
 
+    if "zotero_live_backend" in config:
+        backend = str(config["zotero_live_backend"]).strip().lower()
+        if backend not in {"auto", "manifest", "bbt"}:
+            raise ValueError(
+                f"Invalid bp_zotero_live_backend {config['zotero_live_backend']!r}; expected one of: auto, manifest, bbt."
+            )
+        config["zotero_live_backend"] = backend
+
     if "toc_depth" in config:
         depth = config["toc_depth"]
         if not isinstance(depth, int) or isinstance(depth, bool) or not (1 <= depth <= 6):
             raise ValueError("bp_toc_depth must be an integer between 1 and 6.")
 
-    for bool_key in ("toc", "number_sections", "force", "auto_refs"):
+    for bool_key in ("toc", "number_sections", "force", "auto_refs", "zotero_cache"):
         if bool_key in config and not isinstance(config[bool_key], bool):
             raise ValueError(f"bp_{bool_key} must be a boolean (true/false).")
 

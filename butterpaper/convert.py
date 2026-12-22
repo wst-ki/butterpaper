@@ -728,12 +728,20 @@ def build_parser() -> argparse.ArgumentParser:
     result.add_argument("--table-manifest", type=Path, help="JSON table map for bilingual captions and Word SEQ/REF fields")
     result.add_argument("--no-auto-refs", action="store_true", help="Disable automatic SEQ/REF conversion for inline Obsidian figures and tables")
     result.add_argument("--plain", action="store_true", help="Force plain/static conversion even if YAML sets bp_mode: live|restore")
-    result.add_argument("--zotero-live", action="store_true", help="Generate live Zotero fields with pinned Better BibTeX zotero.lua")
+    result.add_argument("--zotero-live", action="store_true", help="Generate live Zotero Word fields (uses bib/zotero-items.csl.json when present, or pinned zotero.lua)")
+    result.add_argument(
+        "--zotero-live-backend",
+        choices=("auto", "manifest", "bbt"),
+        default=None,
+        help="Live citation backend: manifest (bib/zotero-items.csl.json), bbt (zotero.lua), or auto (default)",
+    )
+    result.add_argument("--zotero-items", type=Path, help="Path to Zotero CSL-JSON store (default: <bib_dir>/zotero-items.csl.json)")
     result.add_argument("--zotero-filter", type=Path, help="Path to Better BibTeX zotero.lua (auto-resolved & SHA256-verified if omitted)")
     result.add_argument("--allow-unverified-filter", action="store_true", help="Allow a zotero.lua whose SHA256 differs from filter-origin.json")
     result.add_argument("--zotero-style", default=None, help="Installed Zotero CSL style ID for live citations (default: YAML bp_zotero_style or apa)")
+    result.add_argument("--zotero-cache", action="store_true", help="Auto-render visible live citation caches using a matching installed CSL style")
     result.add_argument("--zotero-cache-csl", type=Path, help="Render visible live citation and bibliography caches using this matching CSL file")
-    result.add_argument("--zotero-cache-items", type=Path, help="Audited CSL JSON metadata for --zotero-cache-csl")
+    result.add_argument("--zotero-cache-items", type=Path, help="Audited CSL JSON metadata for --zotero-cache-csl (defaults to bib/zotero-items.csl.json in manifest mode)")
     result.add_argument("--zotero-restore", action="store_true", help="Restore fields from self-contained Markdown made by `butterpaper archive`")
     result.add_argument("--no-frontmatter", action="store_true", help="Ignore bp_* / butterpaper YAML front matter build settings")
     result.add_argument(
@@ -1202,6 +1210,17 @@ def run_build(args: argparse.Namespace) -> int:
         if args.zotero_filter is not None
         else (fm["zotero_filter"] if isinstance(fm.get("zotero_filter"), Path) else None)
     )
+    bib_dir = (
+        fm["bib_dir"]
+        if isinstance(fm.get("bib_dir"), Path)
+        else (source.parent / "bib").resolve()
+    )
+    default_store_items = bib_dir / "zotero-items.csl.json"
+    explicit_zotero_items = (
+        absolute(args.zotero_items)
+        if getattr(args, "zotero_items", None) is not None
+        else (fm["zotero_items"] if isinstance(fm.get("zotero_items"), Path) else None)
+    )
     cache_csl = (
         absolute(args.zotero_cache_csl)
         if args.zotero_cache_csl is not None
@@ -1212,27 +1231,97 @@ def run_build(args: argparse.Namespace) -> int:
         if args.zotero_cache_items is not None
         else (fm["zotero_cache_items"] if (zotero_live and isinstance(fm.get("zotero_cache_items"), Path)) else None)
     )
+    zotero_items_path: Path | None = (
+        explicit_zotero_items
+        or cache_items
+        or (default_store_items if default_store_items.is_file() else None)
+    )
+    requested_backend = (
+        args.zotero_live_backend
+        if getattr(args, "zotero_live_backend", None) is not None
+        else str(fm.get("zotero_live_backend", "auto"))
+    )
+    effective_auto_cache = bool(getattr(args, "zotero_cache", False) or fm.get("zotero_cache", False))
     effective_toc = bool(args.toc or fm.get("toc", False))
     effective_toc_depth = args.toc_depth if args.toc_depth is not None else int(fm.get("toc_depth", 3))
     effective_number_sections = bool(args.number_sections or fm.get("number_sections", False))
 
-    if bool(cache_csl) != bool(cache_items) or (cache_csl and not zotero_live):
-        print("--zotero-cache-csl and --zotero-cache-items must be used together with --zotero-live.", file=sys.stderr)
-        return 2
     if args.zotero_filter and not zotero_live:
         print("--zotero-filter requires --zotero-live.", file=sys.stderr)
         return 2
+    if cache_csl and not zotero_live:
+        print("--zotero-cache-csl requires --zotero-live.", file=sys.stderr)
+        return 2
+    if cache_items and not zotero_live:
+        print("--zotero-cache-items requires --zotero-live.", file=sys.stderr)
+        return 2
 
+    live_backend: str | None = None
     zotero_filter: Path | None = None
     if zotero_live:
-        try:
-            zotero_filter, _ = resolve_zotero_filter(
-                explicit_path=raw_filter_arg,
-                allow_unverified=args.allow_unverified_filter,
-            )
-        except ValueError as error:
-            print(str(error), file=sys.stderr)
-            return 2
+        if requested_backend == "bbt" or (requested_backend == "auto" and raw_filter_arg is not None):
+            live_backend = "bbt"
+        elif requested_backend == "manifest":
+            live_backend = "manifest"
+            if zotero_items_path is None or not zotero_items_path.is_file():
+                print(
+                    "Manifest live backend requires bib/zotero-items.csl.json (or --zotero-items <path>). "
+                    "Run `bp bib sync` with Zotero open first.",
+                    file=sys.stderr,
+                )
+                return 2
+        else:
+            if zotero_items_path is not None and zotero_items_path.is_file():
+                live_backend = "manifest"
+            else:
+                live_backend = "bbt"
+
+        if live_backend == "manifest":
+            if cache_csl and cache_items is None:
+                cache_items = zotero_items_path
+            if effective_auto_cache and cache_csl is None:
+                expected_id = (
+                    zotero_style
+                    if zotero_style.startswith(("http://", "https://"))
+                    else "http://www.zotero.org/styles/" + zotero_style
+                )
+                csl_ns = "{http://purl.org/net/xbiblio/csl}"
+                csl_candidates: list[Path] = []
+                if isinstance(fm.get("csl"), Path):
+                    csl_candidates.append(fm["csl"])
+                csl_candidates.append(Path.home() / "Zotero" / "styles" / f"{zotero_style}.csl")
+                prof_csl = active_profile_info.get("default_csl_path")
+                if isinstance(prof_csl, Path):
+                    csl_candidates.append(prof_csl)
+                csl_candidates.append(DEFAULT_CSL_PATH)
+                for cand in csl_candidates:
+                    if not cand.is_file():
+                        continue
+                    try:
+                        cand_id = ET.parse(cand).getroot().findtext(f"{csl_ns}info/{csl_ns}id")
+                    except ET.ParseError:
+                        continue
+                    if cand_id and cand_id.strip() == expected_id:
+                        cache_csl = cand.resolve()
+                        cache_items = cache_items or zotero_items_path
+                        break
+        else:
+            try:
+                zotero_filter, _ = resolve_zotero_filter(
+                    explicit_path=raw_filter_arg,
+                    allow_unverified=args.allow_unverified_filter,
+                )
+            except ValueError as error:
+                print(
+                    str(error)
+                    + " Alternatively, run `bp bib sync` to build bib/zotero-items.csl.json for the built-in manifest live backend.",
+                    file=sys.stderr,
+                )
+                return 2
+
+    if bool(cache_csl) != bool(cache_items):
+        print("--zotero-cache-csl and --zotero-cache-items must be used together with --zotero-live.", file=sys.stderr)
+        return 2
 
     missing = [
         path
@@ -1241,7 +1330,8 @@ def run_build(args: argparse.Namespace) -> int:
             *([csl] if csl else []),
             *([figure_manifest] if figure_manifest else []),
             *([table_manifest] if table_manifest else []),
-            *([cache_csl, cache_items] if cache_csl else []),
+            *([cache_csl, cache_items] if cache_csl and cache_items else []),
+            *([zotero_items_path] if (zotero_live and live_backend == "manifest" and zotero_items_path) else []),
         ]
         if not path.is_file()
     ]
@@ -1254,6 +1344,7 @@ def run_build(args: argparse.Namespace) -> int:
     temporary: Path | None = None
     temporary_markdown: Path | None = None
     temporary_csl: Path | None = None
+    temporary_ast: Path | None = None
     try:
         archive = None
         if zotero_restore:
@@ -1378,12 +1469,59 @@ def run_build(args: argparse.Namespace) -> int:
             expected_zotero_citations = count_cites(parsed_ast.get("blocks", []))
             if not expected_zotero_citations:
                 raise ValueError("No Pandoc [@citekey] citations were found for live Zotero conversion.")
-            command.extend(
-                [
-                    f"--lua-filter={zotero_filter}",
-                    f"--metadata=zotero_csl_style:{zotero_style}",
+            if live_backend == "manifest":
+                from butterpaper.bibtex import load_bibtex_files
+                from butterpaper.zotero_live import inject_live_zotero_fields, load_zotero_items_index
+
+                assert zotero_items_path is not None
+                items_index = load_zotero_items_index(zotero_items_path)
+                bib_keys: set[str] | None = None
+                fm_bibs = fm.get("bibliography") if isinstance(fm.get("bibliography"), list) else []
+                sibling_bib = source.parent / "references.bib"
+                candidate_bibs = [p for p in fm_bibs if isinstance(p, Path) and p.is_file()]
+                if not candidate_bibs and sibling_bib.is_file():
+                    candidate_bibs = [sibling_bib]
+                if candidate_bibs:
+                    bib_keys = set(load_bibtex_files(candidate_bibs)["keys"])  # type: ignore[arg-type]
+
+                live_ast, live_report = inject_live_zotero_fields(
+                    parsed_ast,
+                    items_index,
+                    bib_keys=bib_keys,
+                )
+                if live_report.get("missing_in_bib"):
+                    print(
+                        "Warning: cited key(s) present in Zotero CSL-JSON but missing from references.bib: "
+                        + ", ".join(live_report["missing_in_bib"]),  # type: ignore[arg-type]
+                        file=sys.stderr,
+                    )
+                with tempfile.NamedTemporaryFile(
+                    prefix=f".{target.stem}.",
+                    suffix=".ast.json",
+                    dir=target.parent,
+                    mode="w",
+                    encoding="utf-8",
+                    delete=False,
+                ) as handle:
+                    json.dump(live_ast, handle, ensure_ascii=False)
+                    temporary_ast = Path(handle.name)
+                command = [
+                    pandoc,
+                    str(temporary_ast),
+                    "--from=json",
+                    "--to=docx",
+                    "--standalone",
+                    f"--reference-doc={reference_docx}",
+                    f"--resource-path={os.pathsep.join(resource_paths)}",
+                    f"--output={temporary}",
                 ]
-            )
+            else:
+                command.extend(
+                    [
+                        f"--lua-filter={zotero_filter}",
+                        f"--metadata=zotero_csl_style:{zotero_style}",
+                    ]
+                )
         elif not zotero_restore:
             command.append("--citeproc")
 
@@ -1433,6 +1571,7 @@ def run_build(args: argparse.Namespace) -> int:
                     cache_items,
                     pandoc,
                     reference_docx=reference_docx,
+                    locale=profile_locale,
                 )
                 print("Zotero visible cache: " + json.dumps(cache_report, ensure_ascii=False))
 
@@ -1522,6 +1661,8 @@ def run_build(args: argparse.Namespace) -> int:
             temporary_markdown.unlink()
         if temporary_csl and temporary_csl.exists():
             temporary_csl.unlink()
+        if temporary_ast and temporary_ast.exists():
+            temporary_ast.unlink()
 
 
 def main(argv: list[str] | None = None) -> int:

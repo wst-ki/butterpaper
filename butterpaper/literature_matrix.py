@@ -373,8 +373,37 @@ def check_literature_matrix(
         "cited_not_planned": cited_not_planned,
         "invalid_matrix_rows": parsed_matrix["invalid_rows"],
     }
+    bib_manifest_report = None
+    bib_dir = (
+        fm["bib_dir"]
+        if isinstance(fm.get("bib_dir"), Path)
+        else (source.parent / "bib").resolve()
+    )
+    manifest_path = bib_dir / "manifest.json"
+    if manifest_path.is_file():
+        try:
+            manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            entries = manifest_data.get("entries") if isinstance(manifest_data.get("entries"), dict) else {}
+            cited_linked = sum(
+                1 for ck in cited_order if isinstance(entries.get(ck), dict) and entries[ck].get("zotero_uri")
+            )
+            cited_missing_uri = [
+                ck for ck in cited_order if not (isinstance(entries.get(ck), dict) and entries[ck].get("zotero_uri"))
+            ]
+            bib_manifest_report = {
+                "path": str(manifest_path),
+                "total_entries": len(entries),
+                "cited_linked": cited_linked,
+                "cited_missing_zotero_uri": cited_missing_uri,
+                "duplicates_collapsed": int((manifest_data.get("summary") or {}).get("duplicates_collapsed", 0)),
+            }
+        except (OSError, json.JSONDecodeError):
+            bib_manifest_report = None
+
     if bib_report is not None:
         report["bibliography"] = bib_report
+    if bib_manifest_report is not None:
+        report["bib_manifest"] = bib_manifest_report
     if zotero_report is not None:
         report["zotero"] = zotero_report
 

@@ -64,6 +64,8 @@ def init_manuscript_folder(
         "bp_mode: plain\n"
         f"bp_zotero_style: {zotero_style}\n"
         f"{collection_line}"
+        "bp_bibliography: references.bib\n"
+        "bp_bib_dir: bib\n"
         "bp_literature_matrix: 00-文献规划表.md\n"
         "bp_chapters:\n"
         f"{chapter_yaml}\n"
@@ -95,10 +97,17 @@ def init_manuscript_folder(
         "| `@待填示例2024` | 示例文献 (2024) | [摘要] 在此处记录关键结论或数据 | 01-引言 / P1 | 背景佐证 | pending |\n"
     )
 
+    bib_stub = (
+        "% Managed by Butterpaper (`bp bib sync 00-总控.md`) from Zotero Local API\n"
+        "% Run `bp bib dedup <incoming.bib>` before importing new items into Zotero to avoid duplicates.\n"
+    )
+
     files_to_write: list[tuple[Path, str]] = [
         (root / "00-总控.md", master_content),
         (root / "00-框架.md", outline_content),
         (root / "00-文献规划表.md", matrix_content),
+        (root / "references.bib", bib_stub),
+        (root / "bib" / ".gitkeep", ""),
         (root / "assets" / ".gitkeep", ""),
         (root / "outputs" / ".gitkeep", ""),
     ]

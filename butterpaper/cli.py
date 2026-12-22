@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from butterpaper import __version__
+from butterpaper.bib_dedup import main as bib_main
 from butterpaper.compare import main as compare_main
 from butterpaper.convert import build_parser as _convert_parser
 from butterpaper.convert import run_build
@@ -233,6 +234,7 @@ def _usage() -> str:
         "  init       Scaffold an Obsidian multi-chapter paper folder (00-总控/框架/文献规划表/分章)\n"
         "  build      Convert single or multi-chapter Markdown to DOCX using a fixed format profile\n"
         "  matrix     Reconcile 00-文献规划表.md against manuscript/chapter [@citekey] and optional Zotero\n"
+        "  bib        Build deduplicated references.bib + bib/ from Zotero, subset, rewrite, or dedup\n"
         "  audit      Read-only Zotero Local API audit (numbered reference list or --citekeys in Markdown)\n"
         "  prepare    Rewrite numbered citations [1,2-3] into audited [@citekey] and export .csl.json\n"
         "  archive    Archive live Zotero DOCX fields into a self-contained Markdown file\n"
@@ -262,6 +264,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_build(p.parse_args(rest))
     if cmd == "matrix":
         return matrix_main(rest)
+    if cmd == "bib":
+        return bib_main(rest)
     if cmd == "audit":
         return audit_main(rest)
     if cmd == "prepare":

@@ -27,9 +27,9 @@ def get_json(base: str, path: str):
         return json.load(response)
 
 
-def paged(base: str, path: str, **params) -> list[dict]:
+def paged(base: str, path: str, *, max_items: int = 10000, **params) -> list[dict]:
     result: list[dict] = []
-    for start in range(0, 10000, 100):
+    for start in range(0, max_items, 100):
         query = urllib.parse.urlencode({**params, "limit": 100, "start": start})
         page = get_json(base, path + "?" + query)
         if not isinstance(page, list):
@@ -37,7 +37,7 @@ def paged(base: str, path: str, **params) -> list[dict]:
         result.extend(page)
         if len(page) < 100:
             return result
-    raise ValueError("Pagination exceeded the bounded 10000-entry limit.")
+    raise ValueError(f"Pagination exceeded the bounded {max_items}-entry limit.")
 
 
 def normalize_title(text: str) -> str:
@@ -48,6 +48,45 @@ def normalize_title(text: str) -> str:
 def normalize_doi(text: str) -> str:
     text = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", text.strip(), flags=re.I)
     return text.rstrip(".。;,，； ").lower()
+
+
+def canonical_zotero_uri(item: dict) -> str:
+    """Return a canonical `http://zotero.org/.../items/<KEY>` URI without localhost hosts."""
+    links = item.get("links") or {}
+    raw_candidates = [
+        ((links.get("alternate") or {}).get("href") or ""),
+        ((links.get("self") or {}).get("href") or ""),
+    ]
+    for raw in raw_candidates:
+        uri = str(raw).strip().rstrip("/")
+        if not uri:
+            continue
+        parsed = urllib.parse.urlparse(uri)
+        host = (parsed.hostname or "").lower()
+        path = parsed.path.rstrip("/")
+        if host in {"zotero.org", "www.zotero.org"} and re.match(
+            r"^/(?:users|groups)/(?:local/)?[^/]+/items/[A-Za-z0-9]+$", path
+        ):
+            return f"http://zotero.org{path}"
+        if host in {"localhost", "127.0.0.1"} and re.match(
+            r"^/api/(?:users|groups)/[^/]+/items/[A-Za-z0-9]+$", path
+        ):
+            # Convert local API self link only when it carries a real numeric library ID
+            sub = path[4:]  # strip /api
+            if not re.match(r"^/users/0/", sub):
+                return f"http://zotero.org{sub}"
+
+    item_key = str(item.get("key") or "").strip()
+    if not item_key:
+        return ""
+    lib = item.get("library") or {}
+    lib_type = str(lib.get("type") or "user").strip().lower()
+    lib_id = lib.get("id")
+    if lib_type == "group" and lib_id is not None:
+        return f"http://zotero.org/groups/{lib_id}/items/{item_key}"
+    if lib_id is not None and str(lib_id) not in {"", "0"}:
+        return f"http://zotero.org/users/{lib_id}/items/{item_key}"
+    return f"http://zotero.org/users/local/0/items/{item_key}"
 
 
 def _normalize_csl(csl):
@@ -238,7 +277,73 @@ def match_citekey(citekey: str, items: list[dict]) -> dict:
     }
 
 
-def fetch_collection_items(base: str, collection_paths: list[str]) -> tuple[list[dict], list[dict]]:
+def fetch_collection_paths(base: str) -> dict[str, str]:
+    """Return `{collection_key: 'Parent/Child'}` for all collections in the personal library."""
+    collections = paged(base, "users/0/collections", format="json")
+    by_key = {x["key"]: x["data"] for x in collections}
+    paths: dict[str, str] = {}
+    for col in collections:
+        data = col["data"]
+        names, seen = [data["name"]], set()
+        parent = data.get("parentCollection")
+        valid = True
+        while parent:
+            if parent in seen or parent not in by_key:
+                valid = False
+                break
+            seen.add(parent)
+            data = by_key[parent]
+            names.insert(0, data["name"])
+            parent = data.get("parentCollection")
+        if valid:
+            paths[col["key"]] = "/".join(names)
+    return paths
+
+
+def fetch_library_items(
+    base: str,
+    collection_paths: list[str] | None = None,
+    *,
+    include_csl: bool = False,
+    max_items: int = 50000,
+    recursive: bool = False,
+) -> tuple[list[dict], list[dict], dict[str, str]]:
+    """Fetch top-level regular items from the full personal library or scoped collection paths."""
+    col_paths = fetch_collection_paths(base)
+    if collection_paths:
+        items, selected = fetch_collection_items(base, collection_paths, recursive=recursive)
+        return items, selected, col_paths
+    include_val = "data,csljson" if include_csl else "data"
+    records = paged(
+        base,
+        "users/0/items/top",
+        max_items=max_items,
+        format="json",
+        include=include_val,
+    )
+    regular = [
+        x
+        for x in records
+        if not x.get("data", {}).get("deleted")
+        and x.get("data", {}).get("itemType") not in {"attachment", "note", "annotation"}
+    ]
+    selected = [
+        {
+            "path": "<all>",
+            "key": None,
+            "top_level_count": len(records),
+            "bibliographic_count": len(regular),
+        }
+    ]
+    return regular, selected, col_paths
+
+
+def fetch_collection_items(
+    base: str,
+    collection_paths: list[str],
+    *,
+    recursive: bool = False,
+) -> tuple[list[dict], list[dict]]:
     """Fetch bounded top-level bibliographic items from explicit personal-library collection paths."""
     collections = paged(base, "users/0/collections", format="json")
     by_key = {x["key"]: x["data"] for x in collections}
@@ -255,33 +360,49 @@ def fetch_collection_items(base: str, collection_paths: list[str]) -> tuple[list
             parent = data.get("parentCollection")
         return "/".join(names)
 
+    path_by_col_key = {col["key"]: full_path(col["data"]) for col in collections}
     unique: dict[tuple, dict] = {}
     selected: list[dict] = []
+    fetched_col_keys: set[str] = set()
     for requested in collection_paths:
-        matches = [x for x in collections if full_path(x["data"]) == requested]
+        matches = [col for col in collections if path_by_col_key[col["key"]] == requested]
         if len(matches) != 1:
             raise ValueError(f"Collection path must resolve uniquely: {requested}")
-        col = matches[0]
-        records = paged(
-            base,
-            f"users/0/collections/{col['key']}/items/top",
-            format="json",
-            include="data,csljson",
-        )
-        regular = [
-            x for x in records
-            if x["data"]["itemType"] not in {"attachment", "note", "annotation"}
-        ]
-        selected.append(
-            {
-                "path": requested,
-                "key": col["key"],
-                "top_level_count": len(records),
-                "bibliographic_count": len(regular),
-            }
-        )
-        for item in regular:
-            unique[(item["library"]["type"], item["library"]["id"], item["key"])] = item
+        targets = list(matches)
+        if recursive:
+            prefix = requested + "/"
+            descendants = sorted(
+                (col for col in collections if path_by_col_key[col["key"]].startswith(prefix)),
+                key=lambda col: path_by_col_key[col["key"]],
+            )
+            targets.extend(descendants)
+        for col in targets:
+            col_key = col["key"]
+            if col_key in fetched_col_keys:
+                continue
+            fetched_col_keys.add(col_key)
+            records = paged(
+                base,
+                f"users/0/collections/{col_key}/items/top",
+                format="json",
+                include="data,csljson",
+            )
+            regular = [
+                x
+                for x in records
+                if not x.get("data", {}).get("deleted")
+                and x["data"]["itemType"] not in {"attachment", "note", "annotation"}
+            ]
+            selected.append(
+                {
+                    "path": path_by_col_key[col_key],
+                    "key": col_key,
+                    "top_level_count": len(records),
+                    "bibliographic_count": len(regular),
+                }
+            )
+            for item in regular:
+                unique[(item["library"]["type"], item["library"]["id"], item["key"])] = item
     return list(unique.values()), selected
 
 

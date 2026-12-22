@@ -2,6 +2,18 @@
 
 All notable changes to Butterpaper are documented in this file.
 
+## v0.7.0 (2026-12-22)
+
+### Highlights
+- **Unified in-project bibliography & Zotero metadata store**: Standardized every manuscript folder on `references.bib` + `bib/` (`zotero-items.csl.json`, portable `manifest.json` with `schema="butterpaper-bib/v1"` and relative paths only, plus optional user-maintained `overrides.json`). `bp init` now scaffolds `references.bib`, `bib/.gitkeep`, `bp_bibliography: references.bib`, and `bp_bib_dir: bib`.
+- **Read-only `bp bib` toolkit (`sync` / `subset` / `rewrite` / `dedup` / `duplicates`)**: Added zero-dependency `butterpaper/bib_store.py` and `butterpaper/bib_dedup.py` (plus extended `butterpaper/bibtex.py` and `butterpaper/zotero_audit.py` with `canonical_zotero_uri()` and `recursive=True` nested collection fetching):
+  - `bp bib sync`: Builds deduplicated standard `references.bib` + `bib/zotero-items.csl.json` + `bib/manifest.json` from Zotero Local API (read-only) with automatic semantic duplicate collapsing, BBT `citationKey` preservation + stable fallback keys, `[Journal Scout]` plugin note stripping, domain acronym protection & field overrides (`bib/overrides.json`), metadata lint warnings, `--cited-only`, `--offline`, `--dry-run`, and `--strict`.
+  - `bp bib dedup` & `bp bib duplicates`: Pre-import `.bib` deduplication (intra-batch collapse, hidden DOIs in `url`/`extra`/`note`, valid ISBN-10/13, CNKI suffix stripping, European surname particle normalization such as `de`/`van`/`von`, and `citekey_remaps`) and read-only full-library duplicate group auditing with `recommended_master`.
+  - `bp bib subset` & `bp bib rewrite`: Exact cited-subset `.bib`/`.csl.json` extraction for submission and safe Markdown/literature-matrix `[@oldKey] → [@newKey]` rewriting (skipping code blocks and math, dry-run by default).
+- **Native Word live Zotero citation backend (`butterpaper/zotero_live.py`)**: Added `--zotero-live-backend auto|manifest|bbt`, `--zotero-items`, and `--zotero-cache` to `bp build` (and matching `bp_*` YAML keys). When `bib/zotero-items.csl.json` is present, `bp build --zotero-live` generates genuine `ADDIN ZOTERO_ITEM CSL_CITATION` + `ADDIN ZOTERO_BIBL` + `ZOTERO_PREF_1` Word fields directly from Pandoc JSON AST without requiring Better BibTeX `zotero.lua` or JSON-RPC at build time (preserving full backward compatibility with `--zotero-live-backend bbt`), with automatic prefix trailing-space normalization for Pandoc 3.7, locator parsing (`p.`/`pp.`/`ch.`/`sec.`/`第N页`), `SuppressAuthor`, and narrative `AuthorInText` citations.
+- **Locale-aware visible citation caches**: `zotero_cache.populate_cache()` now accepts and forwards `locale` from the active profile (`convert.py`), ensuring English templates render English punctuation/labels (`et al.`, `and`, en-dash ranges) instead of defaulting to `zh-CN`.
+- **Literature matrix integration**: `bp matrix check` now reports a compact `bib_manifest` summary (`total_entries`, `cited_linked`, `cited_missing_zotero_uri`, `duplicates_collapsed`) when `bib/manifest.json` exists.
+
 ## v0.6.0 (2026-12-13)
 
 ### Highlights

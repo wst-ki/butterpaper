@@ -208,7 +208,22 @@ bp_force: true
 ```
 
 - 每个章节 `.md` 可保留自己的轻量 YAML 方便单章预览（`butterpaper build 01-引言.md`）；从 `00-总控.md` 编译整篇时自动剥离各章 YAML 并重写子目录相对图片路径。
-- `00-文献规划表.md` 使用标准 Markdown 表格（仅强制包含 `citekey` 列），配合确定性书目文件 `references.bib`，运行 `bp matrix check 00-总控.md [--zotero] [--strict]`（或 `uv run bp matrix check ...`）即可一键完成规划表、`references.bib`、各章正文 `[@citekey]` 与可选 Zotero 文库的四方一致性核对。
+- `00-文献规划表.md` 使用标准 Markdown 表格（仅强制包含 `citekey` 列），配合确定性书目文件 `references.bib`，运行 `bp matrix check 00-总控.md [--zotero] [--strict]`（或 `uv run bp matrix check ...`）即可一键完成规划表、`references.bib`、各章正文 `[@citekey]` 与可选 Zotero 文库的四方一致性核对（若存在 `bib/manifest.json`，还会附带 `bib_manifest` 链接核验摘要）。
+- **统一项目书目与元数据存储约定**：
+  ```text
+  <manuscript>/
+  ├── references.bib               # 由 `bp bib sync` 从 Zotero 自动去重构建的干净标准 BibTeX
+  └── bib/
+      ├── zotero-items.csl.json    # 规范化 CSL-JSON（含 id=citekey、custom.zotero_uri、custom.zotero_key）
+      ├── manifest.json            # 可移植溯源锁文件（schema="butterpaper-bib/v1"，仅存相对路径）
+      └── overrides.json           # 可选人工覆盖（protect_terms / citekey_aliases / field_overrides，sync 不覆盖）
+  ```
+- **统一命令流**：
+  - 导入 Zotero 前防重过滤：`bp bib dedup incoming.bib --out-new new_only.bib --out-review review.bib --report dedup.json`（离线可加 `--against existing.bib` 或 `--no-zotero`）；存量库只读查重：`bp bib duplicates`。
+  - 从 Zotero 同步构建项目 `.bib` 与元数据：`bp bib sync 00-总控.md [--collection <path> --recursive | --all-library | --offline] [--cited-only]`。
+  - 投稿纯净子集提取：`bp bib subset 00-总控.md -o outputs/submitted.bib [--csl-out ...]`。
+  - 安全重映射草稿引用键：`bp bib rewrite 00-总控.md --map dedup.json [--apply]`（跳过代码块与公式）。
+  - 基于 `bib/zotero-items.csl.json` 生成原生 Zotero Word 活动引文域：`bp build 00-总控.md --zotero-live`（`auto` 模式下检测到 `bib/zotero-items.csl.json` 自动走 `manifest` 后端；也可显式传 `--zotero-live-backend bbt` 使用 SHA256 校验的 `zotero.lua`）。
 
 ---
 
@@ -222,7 +237,7 @@ MD 源稿（含 [@citekey] / \tag{N} / 三线表）
   │
   ├─(固定模板编译)───▶ butterpaper build               # --profile academic-zh + --figure-manifest + --table-manifest
   │                    ├─ 普通/静态模式：--bibliography / --csl（Linux / macOS 离线通用）
-  │                    ├─ 活动域在线模式：--zotero-live（SHA256 校验 zotero.lua + 补 ZOTERO_BIBL & ZOTERO_PREF_* + 可选 citeproc.js 可见缓存）
+  │                    ├─ 活动域模式：--zotero-live（默认优先使用 bib/zotero-items.csl.json 原生构建活动域；无 manifest 时回退 SHA256 校验 zotero.lua + 补 ZOTERO_BIBL & ZOTERO_PREF_* + 可选 citeproc.js 可见缓存）
   │                    └─ 活动域离线还原：--zotero-restore（由 butterpaper archive 导出的自包含 MD 离线还原）
   │
   ├─(自动结构校验)───▶ butterpaper inspect             # 校验 Zotero 引文域、文献表域、ZOTERO_PREF_*、图/表 SEQ/REF、公式表
